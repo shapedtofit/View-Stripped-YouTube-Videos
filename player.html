@@ -9,7 +9,7 @@
 <title>Tube Audio</title>
 <style>
   :root {
-    --bg: #0d0d0f; --panel: #18181b; --panel2: #222226; --line: #2c2c31;
+    --bg: #0d0d0f; --panel: #18181b; --panel2: #232327; --line: #2c2c31;
     --text: #f2f2f3; --dim: #9a9aa2; --accent: #ff4d5e; --danger: #ff6b6b;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -18,26 +18,38 @@
   body { padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 24px); }
   button, select, input, textarea { font: inherit; color: inherit; }
   button { background: none; border: 0; cursor: pointer; padding: 0; }
+  button:disabled { opacity: .35; }
   .app { max-width: 640px; margin: 0 auto; padding: 12px 16px; }
-
-  /* Top bar */
-  .bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
-  .bar select { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line);
-    border-radius: 10px; padding: 10px 12px; font-weight: 600; }
   .pill { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-    padding: 10px 12px; font-size: 14px; white-space: nowrap; }
+    padding: 9px 12px; font-size: 14px; white-space: nowrap; }
   .pill.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-  /* Now playing (compact) */
-  .now { background: var(--panel); border-radius: 18px; padding: 12px; }
+  /* Top bar */
+  .bar { display: flex; gap: 8px; align-items: center; }
+  .bar select { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 12px; font-weight: 600; }
+  .listmenu { display: none; gap: 8px; margin-top: 8px; }
+  .listmenu.show { display: flex; }
+  .listmenu .pill { flex: 1; }
+  .listmenu .del { color: var(--danger); }
+
+  /* Now playing */
+  .now { background: var(--panel); border-radius: 18px; padding: 12px; margin-top: 12px; }
   .top { display: flex; gap: 12px; align-items: center; }
   .video { position: relative; flex: none; width: 200px; aspect-ratio: 16 / 9;
-    border-radius: 10px; overflow: hidden; background: #000; }
-  .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-  .cover { position: absolute; inset: 0; z-index: 2; background: #111 center / cover no-repeat; }
+    border-radius: 10px; overflow: hidden; background: #111; }
+  /* The real player is invisible unless you choose to see it */
+  .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; }
+  .video.reveal iframe { opacity: 1; }
+  .cover { position: absolute; inset: 0; z-index: 2; background: #1c1c20 center / cover no-repeat; }
   .cover.off { display: none; }
-  /* Leave only the bottom-right corner (where Skip sits) uncovered and tappable */
-  .cover.corner { clip-path: polygon(0 0, 100% 0, 100% 50%, 40% 50%, 40% 100%, 0 100%); }
+  .cover.pass { pointer-events: none; }
+  .cover.cut { clip-path: polygon(0 0, 100% 0, 100% 50%, 40% 50%, 40% 100%, 0 100%); }
+  .corner { position: absolute; z-index: 3; right: 0; bottom: 0; width: 60%; height: 50%;
+    background: #1c1c20; pointer-events: none; display: none; align-items: flex-end; justify-content: flex-end; }
+  .corner.show { display: flex; }
+  .corner span { margin: 0 6px 10px 0; background: rgba(255,255,255,.92); color: #000; font-size: 12px;
+    font-weight: 700; padding: 5px 9px; border-radius: 3px; }
   .hole { position: absolute; z-index: 3; right: 0; bottom: 0; width: 60%; height: 50%;
     border: 2px solid var(--accent); border-radius: 0 0 10px 0; pointer-events: none; display: none; }
   .hole.show { display: block; }
@@ -46,8 +58,10 @@
     display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .meta .a { color: var(--dim); font-size: 13px; margin-top: 3px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .peekmsg { color: var(--accent); font-size: 12px; font-weight: 600; margin-top: 4px; display: none; }
-  .peekmsg.show { display: block; }
+  .vmsg { margin-top: 6px; display: none; }
+  .vmsg.show { display: block; }
+  .vmsg p { margin: 0 0 5px; color: var(--accent); font-size: 12px; font-weight: 600; line-height: 1.3; }
+  .vmsg button { background: var(--panel2); border-radius: 7px; padding: 4px 10px; font-size: 12px; }
   .seek { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim);
     font-variant-numeric: tabular-nums; margin-top: 6px; }
   input[type=range] { flex: 1; accent-color: var(--accent); height: 28px; }
@@ -66,28 +80,49 @@
 
   /* Add */
   .add { display: flex; gap: 8px; margin: 14px 0 6px; }
-  .add textarea { flex: 1; resize: none; height: 46px; background: var(--panel); border: 1px solid var(--line);
-    border-radius: 12px; padding: 12px; font-size: 15px; }
-  .add button.paste { background: var(--panel2); color: var(--text); padding: 0 14px; }
-  .add button { background: var(--accent); color: #fff; border-radius: 12px; padding: 0 18px; font-weight: 700; }
+  .add textarea { flex: 1; min-width: 0; resize: none; height: 46px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 12px; padding: 12px; font-size: 15px; }
+  .add button { border-radius: 12px; padding: 0 14px; font-weight: 700; }
+  .add .paste { background: var(--panel2); }
+  .add .go { background: var(--accent); color: #fff; }
   .status { color: var(--dim); font-size: 13px; min-height: 18px; margin: 0 2px 8px; }
+  .choice { display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 12px; margin-bottom: 10px; }
+  .choice.show { display: block; }
+  .choice p { margin: 0 0 8px; font-size: 14px; }
+  .choice input { width: 100%; background: var(--panel2); border: 0; border-radius: 8px; padding: 9px 10px;
+    margin-bottom: 10px; font-size: 15px; }
+  .choice .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .choice .row button { flex: 1; background: var(--panel2); border-radius: 9px; padding: 9px 8px; font-size: 14px; }
+  .choice .row .primary { background: var(--accent); color: #fff; font-weight: 700; }
 
   /* Track list */
   .listhead { display: flex; justify-content: space-between; align-items: center; margin: 6px 2px 8px; }
   .listhead h2 { font-size: 15px; margin: 0; color: var(--dim); font-weight: 600; }
+  .selbar { display: none; gap: 6px; align-items: center; flex-wrap: wrap; background: var(--panel);
+    border-radius: 12px; padding: 8px; margin-bottom: 8px; font-size: 13px; }
+  .selbar.show { display: flex; }
+  .selbar span { flex: 1; color: var(--dim); min-width: 80px; }
+  .selbar button, .selbar select { background: var(--panel2); border: 0; border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+  .selbar .del { color: var(--danger); }
   ul { list-style: none; margin: 0; padding: 0; }
   li { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 12px; }
   li.cur { background: var(--panel2); }
   li.err { opacity: .45; }
+  li.sel { background: #2a1d20; }
+  li .check { display: none; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--dim);
+    flex: none; place-items: center; font-size: 13px; color: #fff; }
+  li.sel .check { background: var(--accent); border-color: var(--accent); }
+  .editing li .check { display: grid; }
   li img { width: 64px; height: 48px; object-fit: cover; border-radius: 6px; background: #000; flex: none; }
   li .info { flex: 1; min-width: 0; cursor: pointer; }
   li .info .t { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   li.cur .info .t { color: var(--accent); font-weight: 600; }
   li .info .a { font-size: 13px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  li .num { color: var(--dim); font-size: 13px; width: 20px; text-align: right; flex: none; font-variant-numeric: tabular-nums; }
   li .edit { display: none; gap: 2px; }
   .editing li .edit { display: flex; }
   li .edit button { width: 34px; height: 34px; border-radius: 8px; background: var(--panel2); font-size: 15px; }
-  li .edit button.del { color: var(--danger); }
   .empty { color: var(--dim); text-align: center; padding: 30px 10px; font-size: 14px; }
   .foot { display: flex; gap: 8px; justify-content: center; margin-top: 22px; flex-wrap: wrap; }
   .foot button { color: var(--dim); font-size: 13px; padding: 8px 10px; }
@@ -97,19 +132,28 @@
 <div class="app">
 
   <div class="bar">
-    <select id="listSel" aria-label="Playlist"></select>
-    <button class="pill" id="newList">New</button>
+    <select id="listSel" aria-label="Album or playlist"></select>
+    <button class="pill" id="undoBtn" disabled>Undo</button>
+    <button class="pill" id="menuBtn" aria-label="List options">•••</button>
+  </div>
+  <div class="listmenu" id="listMenu">
+    <button class="pill" id="newList">New playlist</button>
     <button class="pill" id="renameList">Rename</button>
-    <button class="pill" id="deleteList">Delete</button>
+    <button class="pill del" id="deleteList">Delete</button>
   </div>
 
   <section class="now">
     <div class="top">
-      <div class="video" id="video"><div id="player"></div><div class="cover" id="cover"></div><div class="hole" id="hole"></div></div>
+      <div class="video" id="video">
+        <div id="player"></div>
+        <div class="cover" id="cover"></div>
+        <div class="corner" id="corner"><span>Skip ›</span></div>
+        <div class="hole" id="hole"></div>
+      </div>
       <div class="meta">
         <div class="t" id="nowTitle">Nothing playing</div>
         <div class="a" id="nowAuthor">Add a YouTube link below</div>
-        <div class="peekmsg" id="peekMsg"></div>
+        <div class="vmsg" id="vmsg"><p id="vmsgText"></p><button id="vmsgBtn"></button></div>
       </div>
     </div>
     <div class="seek"><span id="cur">0:00</span><input type="range" id="seek" min="0" max="0" step="1" value="0" aria-label="Seek"><span id="dur">0:00</span></div>
@@ -127,18 +171,35 @@
         <option value="0.75">0.75×</option><option value="1" selected>1×</option>
         <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
       </select>
+      <button id="peekBtn">Peek at Skip</button>
       <button id="videoBtn">Show video</button>
     </div>
   </section>
 
   <div class="add">
-    <textarea id="addInput" placeholder="Paste YouTube video or playlist links" rows="1"></textarea>
+    <textarea id="addInput" placeholder="YouTube song, album or playlist link" rows="1"></textarea>
     <button class="paste" id="pasteBtn">Paste</button>
-    <button id="addBtn">Add</button>
+    <button class="go" id="addBtn">Add</button>
   </div>
   <div class="status" id="status"></div>
 
-  <div class="listhead"><h2 id="count"></h2><button class="pill" id="editBtn">Edit</button></div>
+  <div class="choice" id="choice">
+    <p id="choiceText"></p>
+    <input id="choiceName" aria-label="Album name">
+    <div class="row">
+      <button class="primary" id="chAlbum">Save as album</button>
+      <button id="chHere"></button>
+      <button id="chCancel">Cancel</button>
+    </div>
+  </div>
+
+  <div class="listhead"><h2 id="count"></h2><button class="pill" id="editBtn">Select</button></div>
+  <div class="selbar" id="selbar">
+    <span id="selCount">0 selected</span>
+    <button id="selAll">All</button>
+    <select id="copyTo" aria-label="Copy to"></select>
+    <button class="del" id="selRemove">Remove</button>
+  </div>
   <ul id="tracks"></ul>
 
   <div class="foot">
@@ -151,24 +212,53 @@
 <script>
 (() => {
   "use strict";
-  const KEY = "tubeAudio.v1";
+  const KEY = "tubeAudio.v1", UNDO_KEY = "tubeAudio.undo";
   const HOST = "https://www.youtube-nocookie.com";
   const $ = (id) => document.getElementById(id);
   const uid = () => Math.random().toString(36).slice(2, 10);
 
   // ---------- Storage ----------
+  function fresh() {
+    const id = uid();
+    return { lists: [{ id, name: "My Music", kind: "playlist", tracks: [] }], listId: id,
+             now: null, shuffle: false, repeat: "off", speed: 1, hideVideo: true };
+  }
   function load() {
     try {
       const s = JSON.parse(localStorage.getItem(KEY));
-      if (s && Array.isArray(s.lists) && s.lists.length) return s;
+      if (s && Array.isArray(s.lists) && s.lists.length) {
+        s.lists.forEach(l => { l.kind = l.kind || "playlist"; });
+        if (s.hideVideo === undefined) s.hideVideo = true;
+        return s;
+      }
     } catch (e) {}
-    const id = uid();
-    return { lists: [{ id, name: "My Music", tracks: [] }], listId: id,
-             now: null, shuffle: false, repeat: "off", speed: 1, hideVideo: true };
+    return fresh();
   }
   let state = load();
-  if (state.hideVideo === undefined) state.hideVideo = true;
   function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+
+  // ---------- Undo (snapshots of your lists) ----------
+  let undoStack = [];
+  try { undoStack = JSON.parse(localStorage.getItem(UNDO_KEY)) || []; } catch (e) {}
+  function snapshot() { return { lists: JSON.stringify(state.lists), listId: state.listId }; }
+  function pushUndo(label, snap) {
+    undoStack.push(Object.assign({ label }, snap || snapshot()));
+    if (undoStack.length > 15) undoStack.shift();
+    try { localStorage.setItem(UNDO_KEY, JSON.stringify(undoStack)); } catch (e) {}
+    $("undoBtn").disabled = false;
+  }
+  function undo() {
+    const u = undoStack.pop();
+    if (!u) return;
+    try { localStorage.setItem(UNDO_KEY, JSON.stringify(undoStack)); } catch (e) {}
+    state.lists = JSON.parse(u.lists);
+    state.listId = state.lists.some(l => l.id === u.listId) ? u.listId : state.lists[0].id;
+    selected.clear();
+    save(); render(); updateNow();
+    state.lists.forEach(l => l.tracks.forEach(queueMeta));
+    status(`Undid: ${u.label}`);
+    $("undoBtn").disabled = !undoStack.length;
+  }
 
   const viewList = () => state.lists.find(l => l.id === state.listId) || state.lists[0];
   const nowList = () => state.now && state.lists.find(l => l.id === state.now.listId);
@@ -185,27 +275,34 @@
     return (v || list) ? { v, list } : null;
   }
 
-  // ---------- Titles (oEmbed, with fallbacks) ----------
+  // ---------- Titles (oEmbed, with a fallback) ----------
+  const OEMBED = ["https://www.youtube.com/oembed?format=json&url=", "https://noembed.com/embed?url="];
+  async function oembed(pageUrl) {
+    for (const ep of OEMBED) {
+      try {
+        const r = await fetch(ep + encodeURIComponent(pageUrl));
+        if (!r.ok) continue;
+        const j = await r.json();
+        if (j && j.title) return j;
+      } catch (e) {}
+    }
+    return null;
+  }
   const metaQueue = [];
   let metaActive = 0;
-  function queueMeta(t) { if (!t.title) { metaQueue.push(t); pumpMeta(); } }
+  function queueMeta(t) { if (!t.title && !metaQueue.includes(t)) { metaQueue.push(t); pumpMeta(); } }
   function pumpMeta() {
     while (metaActive < 3 && metaQueue.length) {
       const t = metaQueue.shift();
       metaActive++;
-      fetchMeta(t).finally(() => { metaActive--; pumpMeta(); });
+      oembed("https://www.youtube.com/watch?v=" + t.id).then(j => {
+        if (j) { t.title = j.title; t.author = j.author_name || ""; save(); render(); if (nowTrack() === t) updateNow(); }
+      }).finally(() => { metaActive--; pumpMeta(); });
     }
   }
-  async function fetchMeta(t) {
-    const u = encodeURIComponent("https://www.youtube.com/watch?v=" + t.id);
-    for (const ep of ["https://www.youtube.com/oembed?format=json&url=", "https://noembed.com/embed?url="]) {
-      try {
-        const r = await fetch(ep + u);
-        if (!r.ok) continue;
-        const j = await r.json();
-        if (j && j.title) { t.title = j.title; t.author = j.author_name || ""; save(); render(); return; }
-      } catch (e) {}
-    }
+  async function playlistTitle(listId) {
+    const j = await oembed("https://www.youtube.com/playlist?list=" + listId);
+    return j ? j.title.replace(/^Album\s*[-–]\s*/i, "").trim() : "";
   }
 
   // ---------- YouTube API ----------
@@ -217,7 +314,7 @@
   });
 
   let player = null, ready = false, seeking = false, errorRun = 0, playRequestedAt = 0;
-  let wantPlay = false, peek = false, lastT = -1, stalledSince = 0;
+  let wantPlay = false, lastT = -1, stalledSince = 0;
 
   apiReady.then(() => {
     player = new YT.Player("player", {
@@ -234,7 +331,8 @@
         onStateChange: (e) => {
           const S = YT.PlayerState;
           if (e.data === S.PLAYING) {
-            errorRun = 0; if (peek === "full") setPeek(false);
+            errorRun = 0;
+            if (vMode === "tap") setVMode("covered");
             const t = nowTrack(), d = player.getVideoData && player.getVideoData();
             if (t && d && d.title && !t.title) { t.title = d.title; t.author = d.author || ""; save(); render(); updateNow(); }
             player.setPlaybackRate(state.speed || 1);
@@ -253,11 +351,11 @@
     });
   });
 
-  // Import every video in a playlist using a throwaway hidden player
+  // Read every video in a playlist using a throwaway invisible player
   function importPlaylist(listId) {
     return apiReady.then(() => new Promise(resolve => {
       const holder = document.createElement("div");
-      holder.style.cssText = "position:fixed;left:-9999px;top:0;width:200px;height:200px";
+      holder.style.cssText = "position:fixed;left:-9999px;top:0;width:200px;height:200px;opacity:0";
       const d = document.createElement("div");
       holder.appendChild(d); document.body.appendChild(holder);
       let done = false, p = null, tries = 0;
@@ -281,6 +379,42 @@
     }));
   }
 
+  // ---------- Video cover ----------
+  // covered: art only, player invisible
+  // tap:     art only, taps pass through to the invisible player (iPhone's first-play rule)
+  // ad:      art only, a Skip hotspot in the corner passes taps to the invisible Skip button
+  // peek:    you chose to see the corner; only the bottom-right of the player is visible
+  // (Show video turns the cover off completely)
+  let vMode = "covered";
+  function setVMode(m) { vMode = m; applyVideo(); }
+  function applyVideo() {
+    const m = state.hideVideo ? vMode : "full";
+    $("video").classList.toggle("reveal", m === "full" || m === "peek");
+    $("cover").classList.toggle("off", m === "full");
+    $("cover").classList.toggle("pass", m === "tap");
+    $("cover").classList.toggle("cut", m === "ad" || m === "peek");
+    $("corner").classList.toggle("show", m === "ad");
+    $("hole").classList.toggle("show", m === "peek");
+    const msgs = {
+      tap: ["Tap the artwork once to start.", ""],
+      ad: ["Ad playing? When it can be skipped, tap Skip on the artwork.", "Peek at Skip"],
+      peek: ["Tap Skip in the red box.", "Hide"]
+    };
+    const msg = state.hideVideo && msgs[m];
+    $("vmsg").classList.toggle("show", !!msg);
+    if (msg) {
+      $("vmsgText").textContent = msg[0];
+      $("vmsgBtn").textContent = msg[1];
+      $("vmsgBtn").style.display = msg[1] ? "" : "none";
+    }
+    $("videoBtn").textContent = state.hideVideo ? "Show video" : "Hide video";
+    $("peekBtn").style.display = state.hideVideo ? "" : "none";
+    $("peekBtn").textContent = m === "peek" ? "Hide Skip" : "Peek at Skip";
+  }
+  $("vmsgBtn").onclick = () => setVMode(vMode === "ad" ? "peek" : "covered");
+  $("peekBtn").onclick = () => setVMode(vMode === "peek" ? "covered" : "peek");
+  $("videoBtn").onclick = () => { state.hideVideo = !state.hideVideo; vMode = "covered"; save(); applyVideo(); };
+
   // ---------- Playback ----------
   function playAt(list, i) {
     const t = list.tracks[i];
@@ -293,15 +427,14 @@
     playRequestedAt = Date.now();
     checkStarted();
   }
-  // iOS sometimes refuses to start a YouTube player until the video itself is tapped once
+  // If iPhone refuses to start the player, let one tap on the artwork reach it (still invisible)
   function checkStarted() {
     setTimeout(() => {
       if (!ready || Date.now() - playRequestedAt > 4000) return;
       const st = player.getPlayerState();
-      if (st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING) setPeek("full");
+      if ((st === YT.PlayerState.UNSTARTED || st === YT.PlayerState.CUED) && vMode === "covered") setVMode("tap");
     }, 2500);
   }
-
   function next(auto) {
     const l = nowList();
     if (!l || !l.tracks.length) return;
@@ -313,7 +446,7 @@
     }
     let j = i + 1;
     if (j >= l.tracks.length) {
-      if (auto && state.repeat === "off") { wantPlay = false; setPeek(false); setPlayIcon(false); return; }
+      if (auto && state.repeat === "off") { wantPlay = false; setVMode("covered"); setPlayIcon(false); return; }
       j = 0;
     }
     playAt(l, j);
@@ -333,9 +466,11 @@
       return;
     }
     const st = player.getPlayerState();
-    if (wantPlay && (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING)) { wantPlay = false; setPeek(false); player.pauseVideo(); }
-    else if (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING) { player.pauseVideo(); }
-    else { wantPlay = true; stalledSince = 0; player.playVideo(); playRequestedAt = Date.now(); checkStarted(); }
+    if (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING) {
+      wantPlay = false; player.pauseVideo();
+    } else {
+      wantPlay = true; stalledSince = 0; player.playVideo(); playRequestedAt = Date.now(); checkStarted();
+    }
   }
 
   // ---------- UI ----------
@@ -353,67 +488,86 @@
     $("nowTitle").textContent = t ? (t.title || "Loading title…") : "Nothing playing";
     $("nowAuthor").textContent = t ? (t.author || "") : "Tap a track or press play";
     document.title = t && t.title ? t.title : "Tube Audio";
+    $("cover").style.backgroundImage = t ? `url(https://i.ytimg.com/vi/${t.id}/hqdefault.jpg)` : "";
     $("shuffle").classList.toggle("on", !!state.shuffle);
     $("repeat").classList.toggle("on", state.repeat !== "off");
     $("repeatOne").textContent = state.repeat === "one" ? "1" : "";
     $("speed").value = String(state.speed || 1);
-    applyCover();
-    if (t) $("cover").style.backgroundImage = `url(https://i.ytimg.com/vi/${t.id}/hqdefault.jpg)`;
+    applyVideo();
   }
+  function status(msg) { $("status").textContent = msg; }
 
-  // peek: false = fully covered, "corner" = Skip window open, "full" = whole player shown
-  function applyCover() {
-    const hide = !!state.hideVideo;
-    $("cover").classList.toggle("off", !hide || peek === "full");
-    $("cover").classList.toggle("corner", hide && peek === "corner");
-    $("hole").classList.toggle("show", hide && peek === "corner");
-    const msg = !hide ? "" : peek === "corner" ? "Ad? Tap Skip in the red box when it appears"
-              : peek === "full" ? "Tap the video once to start" : "";
-    $("peekMsg").textContent = msg;
-    $("peekMsg").classList.toggle("show", !!msg);
-    $("videoBtn").textContent = hide ? "Show video" : "Hide video";
+  function fillListSelect(sel, lists, value) {
+    sel.innerHTML = "";
+    for (const [kind, label] of [["album", "Albums"], ["playlist", "Playlists"]]) {
+      const group = lists.filter(l => l.kind === kind);
+      if (!group.length) continue;
+      const og = document.createElement("optgroup");
+      og.label = label;
+      group.slice().sort((a, b) => a.name.localeCompare(b.name)).forEach(l => {
+        const o = document.createElement("option");
+        o.value = l.id; o.textContent = l.name; og.appendChild(o);
+      });
+      sel.appendChild(og);
+    }
+    if (value) sel.value = value;
   }
-  function setPeek(on) { if (peek !== on) { peek = on; applyCover(); } }
 
   let editing = false;
+  const selected = new Set();
   function render() {
-    const sel = $("listSel");
-    sel.innerHTML = "";
-    for (const l of state.lists) {
-      const o = document.createElement("option");
-      o.value = l.id; o.textContent = l.name; sel.appendChild(o);
-    }
-    sel.value = viewList().id;
-
+    fillListSelect($("listSel"), state.lists, viewList().id);
     const l = viewList(), ul = $("tracks");
-    $("count").textContent = `${l.tracks.length} track${l.tracks.length === 1 ? "" : "s"}`;
+    $("count").textContent = `${l.kind === "album" ? "Album" : "Playlist"} · ${l.tracks.length} track${l.tracks.length === 1 ? "" : "s"}`;
+    $("renameList").textContent = l.kind === "album" ? "Rename album" : "Rename";
+
+    // selection bar
+    for (const k of [...selected]) if (!l.tracks.some(t => t.key === k)) selected.delete(k);
+    $("selbar").classList.toggle("show", editing);
+    $("selCount").textContent = `${selected.size} selected`;
+    $("selRemove").disabled = !selected.size;
+    const copy = $("copyTo");
+    copy.disabled = !selected.size;
+    copy.innerHTML = "";
+    const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "Copy to…"; copy.appendChild(o0);
+    const on = document.createElement("option"); on.value = "__new"; on.textContent = "New playlist…"; copy.appendChild(on);
+    const others = state.lists.filter(x => x.id !== l.id);
+    if (others.length) {
+      const holder = document.createElement("select");
+      fillListSelect(holder, others);
+      [...holder.children].forEach(c => copy.appendChild(c));
+    }
+    copy.value = "";
+
     ul.classList.toggle("editing", editing);
     ul.innerHTML = "";
     if (!l.tracks.length) {
       const d = document.createElement("div");
-      d.className = "empty"; d.textContent = "No tracks yet. Paste a YouTube link above.";
+      d.className = "empty"; d.textContent = "No tracks yet. Paste a YouTube song, album or playlist link above.";
       ul.appendChild(d); return;
     }
     l.tracks.forEach((t, i) => {
       const li = document.createElement("li");
       if (state.now && state.now.key === t.key) li.classList.add("cur");
       if (t.err) li.classList.add("err");
-      const img = document.createElement("img");
-      img.loading = "lazy"; img.alt = ""; img.src = `https://i.ytimg.com/vi/${t.id}/mqdefault.jpg`;
-      const info = document.createElement("div");
-      info.className = "info";
+      if (selected.has(t.key)) li.classList.add("sel");
+      const check = document.createElement("div"); check.className = "check"; check.textContent = selected.has(t.key) ? "✓" : "";
+      let lead;
+      if (l.kind === "album") { lead = document.createElement("div"); lead.className = "num"; lead.textContent = i + 1; }
+      else { lead = document.createElement("img"); lead.loading = "lazy"; lead.alt = ""; lead.src = `https://i.ytimg.com/vi/${t.id}/mqdefault.jpg`; }
+      const info = document.createElement("div"); info.className = "info";
       const tt = document.createElement("div"); tt.className = "t"; tt.textContent = t.title || "Loading title…";
       const aa = document.createElement("div"); aa.className = "a"; aa.textContent = t.err ? "Can't be played outside YouTube" : (t.author || "");
       info.append(tt, aa);
-      info.onclick = () => playAt(l, i);
+      li.onclick = (e) => {
+        if (e.target.closest(".edit")) return;
+        if (editing) { selected.has(t.key) ? selected.delete(t.key) : selected.add(t.key); render(); }
+        else playAt(l, i);
+      };
       const ed = document.createElement("div"); ed.className = "edit";
-      const mk = (label, title, fn, cls) => { const b = document.createElement("button"); b.textContent = label; b.title = title; if (cls) b.className = cls; b.onclick = fn; return b; };
-      ed.append(
-        mk("↑", "Move up", () => move(l, i, i - 1)),
-        mk("↓", "Move down", () => move(l, i, i + 1)),
-        mk("✕", "Remove", () => { l.tracks.splice(i, 1); save(); render(); updateNow(); }, "del")
-      );
-      li.append(img, info, ed);
+      const mk = (label, title, fn) => { const b = document.createElement("button"); b.textContent = label; b.title = title; b.onclick = fn; return b; };
+      ed.append(mk("↑", "Move up", () => move(l, i, i - 1)), mk("↓", "Move down", () => move(l, i, i + 1)));
+      li.append(check, lead, info, ed);
       ul.appendChild(li);
     });
   }
@@ -423,24 +577,65 @@
     l.tracks.splice(to, 0, t);
     save(); render();
   }
-  function status(msg) { $("status").textContent = msg; }
 
-  async function addLinks(text, list) {
-    list = list || viewList();
+  // ---------- Adding ----------
+  function askPlaylistChoice(name, count) {
+    return new Promise(resolve => {
+      const here = viewList();
+      $("choiceText").textContent = `Found ${count} track${count === 1 ? "" : "s"}. Save as an album named:`;
+      $("choiceName").value = name;
+      $("chHere").textContent = `Add to “${here.name}”`;
+      $("choice").classList.add("show");
+      const done = (v) => {
+        $("choice").classList.remove("show");
+        $("chAlbum").onclick = $("chHere").onclick = $("chCancel").onclick = null;
+        resolve(v);
+      };
+      $("chAlbum").onclick = () => done({ as: "album", name: $("choiceName").value.trim() || name });
+      $("chHere").onclick = () => done({ as: "here" });
+      $("chCancel").onclick = () => done({ as: "cancel" });
+    });
+  }
+  const newTrack = (id) => ({ key: uid(), id, title: "", author: "" });
+
+  let adding = false;
+  async function addLinks(text) {
+    if (adding) return;
     const parts = text.split(/\s+/).map(parse).filter(Boolean);
     if (!parts.length) { status("No YouTube links found."); return; }
-    let added = 0;
-    for (const p of parts) {
-      let ids = [];
-      if (p.v) ids = [p.v];
-      else if (p.list) { status("Reading playlist…"); ids = await importPlaylist(p.list); if (!ids.length) status("Couldn't read that playlist."); }
-      for (const id of ids) {
-        const t = { key: uid(), id, title: "", author: "" };
-        list.tracks.push(t); queueMeta(t); added++;
+    adding = true;
+    const snap = snapshot();
+    let added = 0, albums = 0;
+    try {
+      for (const p of parts) {
+        if (p.v) {
+          const t = newTrack(p.v);
+          viewList().tracks.push(t); queueMeta(t); added++;
+          continue;
+        }
+        status("Reading playlist…");
+        const [ids, title] = await Promise.all([importPlaylist(p.list), playlistTitle(p.list)]);
+        if (!ids.length) { status("Couldn't read that playlist."); continue; }
+        status("");
+        const c = await askPlaylistChoice(title || "New album", ids.length);
+        if (c.as === "cancel") continue;
+        const tracks = ids.map(newTrack);
+        if (c.as === "album") {
+          const l = { id: uid(), name: c.name, kind: "album", tracks };
+          state.lists.push(l); state.listId = l.id; albums++;
+        } else {
+          viewList().tracks.push(...tracks);
+        }
+        tracks.forEach(queueMeta);
+        added += tracks.length;
       }
-    }
+    } finally { adding = false; }
+    if (!added) { render(); return; }
+    pushUndo(albums ? "add album" : `add ${added} track${added === 1 ? "" : "s"}`, snap);
+    selected.clear();
     save(); render();
-    if (added) status(`Added ${added} track${added === 1 ? "" : "s"} to “${list.name}”.`);
+    status(albums ? `Saved “${viewList().name}” (${added} tracks). Undo is at the top if it's wrong.`
+                  : `Added ${added} track${added === 1 ? "" : "s"} to “${viewList().name}”.`);
   }
 
   // ---------- Events ----------
@@ -452,17 +647,13 @@
   $("shuffle").onclick = () => { state.shuffle = !state.shuffle; save(); updateNow(); };
   $("repeat").onclick = () => { state.repeat = { off: "all", all: "one", one: "off" }[state.repeat] || "off"; save(); updateNow(); };
   $("speed").onchange = (e) => { state.speed = parseFloat(e.target.value); save(); if (ready) player.setPlaybackRate(state.speed); };
-  $("videoBtn").onclick = () => { state.hideVideo = !state.hideVideo; peek = false; save(); applyCover(); };
 
   const seek = $("seek");
   seek.addEventListener("input", () => { seeking = true; $("cur").textContent = fmt(seek.value); });
   seek.addEventListener("change", () => { if (ready) player.seekTo(Number(seek.value), true); seeking = false; });
 
-  $("addBtn").onclick = async () => {
-    const v = $("addInput").value;
-    $("addInput").value = "";
-    await addLinks(v);
-  };
+  $("addBtn").onclick = async () => { const v = $("addInput").value; $("addInput").value = ""; await addLinks(v); };
+  $("addInput").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("addBtn").click(); } });
   $("pasteBtn").onclick = async () => {
     try {
       const text = await navigator.clipboard.readText();
@@ -470,38 +661,79 @@
       await addLinks(text);
     } catch (e) {
       $("addInput").focus();
-      status("Couldn't read the clipboard. Long-press the box and choose Paste, then Add.");
+      status("Couldn't read the clipboard. Long-press the box, choose Paste, then Add.");
     }
   };
-  $("addInput").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("addBtn").click(); } });
 
-  $("listSel").onchange = (e) => { state.listId = e.target.value; save(); render(); };
+  $("undoBtn").onclick = undo;
+  $("menuBtn").onclick = () => { $("listMenu").classList.toggle("show"); $("menuBtn").classList.toggle("on"); };
+  $("listSel").onchange = (e) => { state.listId = e.target.value; selected.clear(); save(); render(); };
+  function createPlaylist() {
+    const name = (prompt("Name for the new playlist:") || "").trim();
+    if (!name) return null;
+    const l = { id: uid(), name, kind: "playlist", tracks: [] };
+    state.lists.push(l);
+    return l;
+  }
   $("newList").onclick = () => {
-    const name = (prompt("Name for the new list:") || "").trim();
-    if (!name) return;
-    const l = { id: uid(), name, tracks: [] };
-    state.lists.push(l); state.listId = l.id; save(); render();
+    const snap = snapshot();
+    const l = createPlaylist();
+    if (!l) return;
+    state.listId = l.id; pushUndo("new playlist", snap); save(); render();
   };
   $("renameList").onclick = () => {
     const l = viewList();
-    const name = (prompt("Rename list:", l.name) || "").trim();
-    if (name) { l.name = name; save(); render(); }
+    const name = (prompt("Rename:", l.name) || "").trim();
+    if (name && name !== l.name) { pushUndo("rename"); l.name = name; save(); render(); }
   };
   $("deleteList").onclick = () => {
     const l = viewList();
-    if (!confirm(`Delete “${l.name}” and its ${l.tracks.length} tracks?`)) return;
+    if (!confirm(`Delete “${l.name}” and its ${l.tracks.length} tracks? (You can Undo.)`)) return;
+    pushUndo(`delete “${l.name}”`);
     state.lists = state.lists.filter(x => x.id !== l.id);
-    if (!state.lists.length) state.lists.push({ id: uid(), name: "My Music", tracks: [] });
+    if (!state.lists.length) state.lists.push(fresh().lists[0]);
     state.listId = state.lists[0].id;
     save(); render(); updateNow();
   };
-  $("editBtn").onclick = () => { editing = !editing; $("editBtn").classList.toggle("on", editing); $("editBtn").textContent = editing ? "Done" : "Edit"; render(); };
 
+  $("editBtn").onclick = () => {
+    editing = !editing; selected.clear();
+    $("editBtn").classList.toggle("on", editing);
+    $("editBtn").textContent = editing ? "Done" : "Select";
+    render();
+  };
+  $("selAll").onclick = () => {
+    const l = viewList();
+    if (selected.size === l.tracks.length) selected.clear(); else l.tracks.forEach(t => selected.add(t.key));
+    render();
+  };
+  $("selRemove").onclick = () => {
+    const l = viewList(), n = selected.size;
+    if (!n) return;
+    pushUndo(`remove ${n} track${n === 1 ? "" : "s"}`);
+    l.tracks = l.tracks.filter(t => !selected.has(t.key));
+    selected.clear(); save(); render(); updateNow();
+    status(`Removed ${n} track${n === 1 ? "" : "s"}.`);
+  };
+  $("copyTo").onchange = (e) => {
+    const v = e.target.value;
+    if (!v || !selected.size) return;
+    const snap = snapshot();
+    const target = v === "__new" ? createPlaylist() : state.lists.find(l => l.id === v);
+    if (!target) { render(); return; }
+    const src = viewList();
+    const picks = src.tracks.filter(t => selected.has(t.key));
+    target.tracks.push(...picks.map(t => ({ key: uid(), id: t.id, title: t.title, author: t.author })));
+    pushUndo(`copy to “${target.name}”`, snap);
+    selected.clear(); save(); render();
+    status(`Copied ${picks.length} track${picks.length === 1 ? "" : "s"} to “${target.name}”.`);
+  };
+
+  // ---------- Backup ----------
   $("exportBtn").onclick = async () => {
     const json = JSON.stringify({ lists: state.lists }, null, 2);
     const name = "tube-audio-backup-" + new Date().toISOString().slice(0, 10) + ".json";
     const blob = new Blob([json], { type: "application/json" });
-    // Share sheet ("Save to Files") works inside Home Screen web apps, where downloads don't
     try {
       const file = new File([blob], name, { type: "application/json" });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -511,8 +743,7 @@
       }
     } catch (e) { if (e && e.name === "AbortError") return; }
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
+    a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
@@ -524,44 +755,50 @@
     try {
       const data = JSON.parse(await f.text());
       const lists = (data.lists || []).filter(l => l && Array.isArray(l.tracks));
+      pushUndo("restore backup");
       for (const l of lists) {
-        const name = state.lists.some(x => x.name === l.name) ? `${l.name} (imported)` : (l.name || "Imported");
+        const name = state.lists.some(x => x.name === l.name) ? `${l.name} (restored)` : (l.name || "Restored");
         state.lists.push({
-          id: uid(), name,
+          id: uid(), name, kind: l.kind === "album" ? "album" : "playlist",
           tracks: l.tracks.filter(t => t && /^[0-9A-Za-z_-]{11}$/.test(t.id))
                           .map(t => ({ key: uid(), id: t.id, title: t.title || "", author: t.author || "" }))
         });
       }
-      save(); render(); status(`Imported ${lists.length} list${lists.length === 1 ? "" : "s"}.`);
+      save(); render(); status(`Restored ${lists.length} list${lists.length === 1 ? "" : "s"}.`);
       state.lists.forEach(l => l.tracks.forEach(queueMeta));
     } catch (err) { status("That file isn't a valid backup."); }
   };
 
-  // Progress + resume position
+  // ---------- Progress, ad guess, resume ----------
   let lastSave = 0;
   setInterval(() => {
     if (!ready || !player.getDuration) return;
     const d = player.getDuration() || 0, c = player.getCurrentTime() || 0;
     if (!seeking) { seek.max = Math.max(1, Math.floor(d)); seek.value = Math.floor(c); $("cur").textContent = fmt(c); }
     $("dur").textContent = fmt(d);
-    // Best guess at an ad: we asked to play, but the song's clock isn't moving
-    if (state.hideVideo && wantPlay) {
-      if (Math.abs(c - lastT) < 0.05) { if (!stalledSince) stalledSince = Date.now(); if (Date.now() - stalledSince > 2500 && peek !== "full") setPeek("corner"); }
-      else { stalledSince = 0; if (peek) setPeek(false); }
+    // Best guess at an ad: playback was asked for and has begun, but the song's clock isn't moving.
+    // This only offers the Skip hotspot; it never shows the video.
+    const st = player.getPlayerState();
+    if (state.hideVideo && wantPlay && st !== YT.PlayerState.UNSTARTED && st !== YT.PlayerState.CUED) {
+      if (Math.abs(c - lastT) < 0.05) {
+        if (!stalledSince) stalledSince = Date.now();
+        if (Date.now() - stalledSince > 2500 && vMode === "covered") setVMode("ad");
+      } else {
+        stalledSince = 0;
+        if (vMode !== "covered") setVMode("covered");
+      }
     }
     lastT = c;
     if (state.now && Date.now() - lastSave > 5000) { state.now.time = c; save(); lastSave = Date.now(); }
   }, 500);
   window.addEventListener("pagehide", () => { if (ready && state.now) { state.now.time = player.getCurrentTime() || 0; save(); } });
 
-  // ?add=<link> lets a Shortcut drop links straight into the current list
+  // ?add=<link> lets a Shortcut drop links in
   const q = new URLSearchParams(location.search);
   const incoming = q.get("add");
-  if (incoming) {
-    history.replaceState(null, "", location.pathname);
-    addLinks(incoming);
-  }
+  if (incoming) { history.replaceState(null, "", location.pathname); addLinks(incoming); }
 
+  $("undoBtn").disabled = !undoStack.length;
   render(); updateNow();
   state.lists.forEach(l => l.tracks.forEach(queueMeta));
 })();
