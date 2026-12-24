@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0d0d0f">
+<title>Tube Audio</title>
+<style>
+  :root {
+    --bg: #0d0d0f; --panel: #18181b; --panel2: #222226; --line: #2c2c31;
+    --text: #f2f2f3; --dim: #9a9aa2; --accent: #ff4d5e; --danger: #ff6b6b;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 24px); }
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button { background: none; border: 0; cursor: pointer; padding: 0; }
+  .app { max-width: 640px; margin: 0 auto; padding: 12px 16px; }
+
+  /* Top bar */
+  .bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .bar select { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; font-weight: 600; }
+  .pill { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; font-size: 14px; white-space: nowrap; }
+  .pill.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  /* Now playing */
+  .now { background: var(--panel); border-radius: 18px; padding: 14px; }
+  .video { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px;
+    overflow: hidden; background: #000; margin: 0 auto; transition: width .2s; }
+  .video.small { width: 200px; height: 200px; aspect-ratio: auto; }
+  .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .hint { position: absolute; inset: auto 8px 8px; background: rgba(0,0,0,.75); color: #fff;
+    font-size: 13px; padding: 6px 10px; border-radius: 8px; text-align: center; pointer-events: none; display: none; }
+  .hint.show { display: block; }
+  .meta { margin: 12px 2px 4px; min-height: 44px; }
+  .meta .t { font-weight: 700; font-size: 17px; line-height: 1.25;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .meta .a { color: var(--dim); font-size: 14px; margin-top: 2px; }
+  .seek { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--dim);
+    font-variant-numeric: tabular-nums; }
+  input[type=range] { flex: 1; accent-color: var(--accent); height: 28px; }
+  .controls { display: flex; justify-content: space-between; align-items: center; margin: 6px 4px 2px; }
+  .controls button { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; }
+  .controls button svg { width: 26px; height: 26px; fill: currentColor; }
+  .controls .play { width: 64px; height: 64px; background: var(--text); color: var(--bg); }
+  .controls .play svg { width: 30px; height: 30px; }
+  .controls .mode { color: var(--dim); position: relative; }
+  .controls .mode.on { color: var(--accent); }
+  .controls .mode small { position: absolute; bottom: 8px; right: 8px; font-size: 10px; font-weight: 800; }
+  .extras { display: flex; justify-content: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .extras select, .extras button { background: var(--panel2); border: 0; border-radius: 8px;
+    padding: 6px 10px; font-size: 13px; color: var(--dim); }
+
+  /* Add */
+  .add { display: flex; gap: 8px; margin: 14px 0 6px; }
+  .add textarea { flex: 1; resize: none; height: 46px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 12px; font-size: 15px; }
+  .add button { background: var(--accent); color: #fff; border-radius: 12px; padding: 0 18px; font-weight: 700; }
+  .status { color: var(--dim); font-size: 13px; min-height: 18px; margin: 0 2px 8px; }
+
+  /* Track list */
+  .listhead { display: flex; justify-content: space-between; align-items: center; margin: 6px 2px 8px; }
+  .listhead h2 { font-size: 15px; margin: 0; color: var(--dim); font-weight: 600; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 12px; }
+  li.cur { background: var(--panel2); }
+  li.err { opacity: .45; }
+  li img { width: 64px; height: 48px; object-fit: cover; border-radius: 6px; background: #000; flex: none; }
+  li .info { flex: 1; min-width: 0; cursor: pointer; }
+  li .info .t { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  li.cur .info .t { color: var(--accent); font-weight: 600; }
+  li .info .a { font-size: 13px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  li .edit { display: none; gap: 2px; }
+  .editing li .edit { display: flex; }
+  li .edit button { width: 34px; height: 34px; border-radius: 8px; background: var(--panel2); font-size: 15px; }
+  li .edit button.del { color: var(--danger); }
+  .empty { color: var(--dim); text-align: center; padding: 30px 10px; font-size: 14px; }
+  .foot { display: flex; gap: 8px; justify-content: center; margin-top: 22px; flex-wrap: wrap; }
+  .foot button { color: var(--dim); font-size: 13px; padding: 8px 10px; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="bar">
+    <select id="listSel" aria-label="Playlist"></select>
+    <button class="pill" id="newList">New</button>
+    <button class="pill" id="renameList">Rename</button>
+    <button class="pill" id="deleteList">Delete</button>
+  </div>
+
+  <section class="now">
+    <div class="video" id="video"><div id="player"></div><div class="hint" id="hint">Tap the video once to start playback</div></div>
+    <div class="meta"><div class="t" id="nowTitle">Nothing playing</div><div class="a" id="nowAuthor">Add a YouTube link below</div></div>
+    <div class="seek"><span id="cur">0:00</span><input type="range" id="seek" min="0" max="0" step="1" value="0" aria-label="Seek"><span id="dur">0:00</span></div>
+    <div class="controls">
+      <button class="mode" id="shuffle" aria-label="Shuffle"><svg viewBox="0 0 24 24"><path d="M10.6 9.2 5.4 4 4 5.4l5.2 5.2 1.4-1.4ZM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4h-5.5Zm.3 9.4-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2-3.2-3.1Z"/></svg></button>
+      <button id="prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
+      <button class="play" id="play" aria-label="Play"><svg viewBox="0 0 24 24" id="playIcon"><path d="M8 5v14l11-7z"/></svg></button>
+      <button id="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
+      <button class="mode" id="repeat" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7Zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4Z"/></svg><small id="repeatOne"></small></button>
+    </div>
+    <div class="extras">
+      <button id="back15">−15s</button>
+      <select id="speed" aria-label="Speed">
+        <option value="0.75">0.75×</option><option value="1" selected>1×</option>
+        <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+      </select>
+      <button id="fwd15">+15s</button>
+      <button id="sizeBtn">Shrink video</button>
+    </div>
+  </section>
+
+  <div class="add">
+    <textarea id="addInput" placeholder="Paste YouTube video or playlist links" rows="1"></textarea>
+    <button id="addBtn">Add</button>
+  </div>
+  <div class="status" id="status"></div>
+
+  <div class="listhead"><h2 id="count"></h2><button class="pill" id="editBtn">Edit</button></div>
+  <ul id="tracks"></ul>
+
+  <div class="foot">
+    <button id="exportBtn">Export backup</button>
+    <button id="importBtn">Import backup</button>
+    <input type="file" id="importFile" accept="application/json,.json" hidden>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const KEY = "tubeAudio.v1";
+  const HOST = "https://www.youtube-nocookie.com";
+  const $ = (id) => document.getElementById(id);
+  const uid = () => Math.random().toString(36).slice(2, 10);
+
+  // ---------- Storage ----------
+  function load() {
+    try {
+      const s = JSON.parse(localStorage.getItem(KEY));
+      if (s && Array.isArray(s.lists) && s.lists.length) return s;
+    } catch (e) {}
+    const id = uid();
+    return { lists: [{ id, name: "My Music", tracks: [] }], listId: id,
+             now: null, shuffle: false, repeat: "off", speed: 1, small: false };
+  }
+  let state = load();
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+
+  const viewList = () => state.lists.find(l => l.id === state.listId) || state.lists[0];
+  const nowList = () => state.now && state.lists.find(l => l.id === state.now.listId);
+  const nowIndex = () => { const l = nowList(); return l ? l.tracks.findIndex(t => t.key === state.now.key) : -1; };
+  const nowTrack = () => { const l = nowList(), i = nowIndex(); return i >= 0 ? l.tracks[i] : null; };
+
+  // ---------- Link parsing ----------
+  function parse(s) {
+    s = s.trim();
+    if (!s) return null;
+    if (/^[0-9A-Za-z_-]{11}$/.test(s)) return { v: s };
+    const v = (s.match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([0-9A-Za-z_-]{11})/) || [])[1];
+    const list = (s.match(/[?&]list=([0-9A-Za-z_-]+)/) || [])[1];
+    return (v || list) ? { v, list } : null;
+  }
+
+  // ---------- Titles (oEmbed, with fallbacks) ----------
+  const metaQueue = [];
+  let metaActive = 0;
+  function queueMeta(t) { if (!t.title) { metaQueue.push(t); pumpMeta(); } }
+  function pumpMeta() {
+    while (metaActive < 3 && metaQueue.length) {
+      const t = metaQueue.shift();
+      metaActive++;
+      fetchMeta(t).finally(() => { metaActive--; pumpMeta(); });
+    }
+  }
+  async function fetchMeta(t) {
+    const u = encodeURIComponent("https://www.youtube.com/watch?v=" + t.id);
+    for (const ep of ["https://www.youtube.com/oembed?format=json&url=", "https://noembed.com/embed?url="]) {
+      try {
+        const r = await fetch(ep + u);
+        if (!r.ok) continue;
+        const j = await r.json();
+        if (j && j.title) { t.title = j.title; t.author = j.author_name || ""; save(); render(); return; }
+      } catch (e) {}
+    }
+  }
+
+  // ---------- YouTube API ----------
+  const apiReady = new Promise(resolve => {
+    window.onYouTubeIframeAPIReady = resolve;
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(s);
+  });
+
+  let player = null, ready = false, seeking = false, errorRun = 0, playRequestedAt = 0;
+
+  apiReady.then(() => {
+    player = new YT.Player("player", {
+      host: HOST, width: "100%", height: "100%",
+      playerVars: { playsinline: 1, rel: 0, controls: 0, modestbranding: 1, disablekb: 1, fs: 0, iv_load_policy: 3 },
+      events: {
+        onReady: () => {
+          ready = true;
+          player.setPlaybackRate(state.speed || 1);
+          const t = nowTrack();
+          if (t) player.cueVideoById({ videoId: t.id, startSeconds: Math.floor(state.now.time || 0) });
+          updateNow();
+        },
+        onStateChange: (e) => {
+          const S = YT.PlayerState;
+          if (e.data === S.PLAYING) {
+            errorRun = 0; $("hint").classList.remove("show");
+            const t = nowTrack(), d = player.getVideoData && player.getVideoData();
+            if (t && d && d.title && !t.title) { t.title = d.title; t.author = d.author || ""; save(); render(); updateNow(); }
+            player.setPlaybackRate(state.speed || 1);
+          }
+          if (e.data === S.ENDED) next(true);
+          setPlayIcon(e.data === S.PLAYING || e.data === S.BUFFERING);
+        },
+        onError: () => {
+          const t = nowTrack();
+          if (t) { t.err = true; save(); render(); }
+          const l = nowList();
+          if (l && ++errorRun < l.tracks.length) setTimeout(() => next(true), 800);
+        }
+      }
+    });
+  });
+
+  // Import every video in a playlist using a throwaway hidden player
+  function importPlaylist(listId) {
+    return apiReady.then(() => new Promise(resolve => {
+      const holder = document.createElement("div");
+      holder.style.cssText = "position:fixed;left:-9999px;top:0;width:200px;height:200px";
+      const d = document.createElement("div");
+      holder.appendChild(d); document.body.appendChild(holder);
+      let done = false, p = null, tries = 0;
+      const finish = (ids) => {
+        if (done) return; done = true;
+        try { p && p.destroy(); } catch (e) {}
+        holder.remove(); resolve(ids || []);
+      };
+      const poll = () => {
+        const ids = p && p.getPlaylist && p.getPlaylist();
+        if (ids && ids.length) return finish(ids);
+        if (++tries > 60) return finish([]);
+        setTimeout(poll, 250);
+      };
+      p = new YT.Player(d, {
+        host: HOST, width: 200, height: 200,
+        playerVars: { listType: "playlist", list: listId, autoplay: 0, playsinline: 1 },
+        events: { onReady: poll, onError: () => finish([]) }
+      });
+      setTimeout(() => finish([]), 20000);
+    }));
+  }
+
+  // ---------- Playback ----------
+  function playAt(list, i) {
+    const t = list.tracks[i];
+    if (!t) return;
+    state.now = { listId: list.id, key: t.key, time: 0 };
+    save(); render(); updateNow();
+    if (!ready) return;
+    player.loadVideoById(t.id);
+    playRequestedAt = Date.now();
+    checkStarted();
+  }
+  // iOS sometimes refuses to start a YouTube player until the video itself is tapped once
+  function checkStarted() {
+    setTimeout(() => {
+      if (!ready || Date.now() - playRequestedAt > 4000) return;
+      const st = player.getPlayerState();
+      if (st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING) $("hint").classList.add("show");
+    }, 2500);
+  }
+
+  function next(auto) {
+    const l = nowList();
+    if (!l || !l.tracks.length) return;
+    const i = nowIndex();
+    if (auto && state.repeat === "one" && i >= 0) { player.seekTo(0, true); player.playVideo(); return; }
+    if (state.shuffle && l.tracks.length > 1) {
+      let j; do { j = Math.floor(Math.random() * l.tracks.length); } while (j === i);
+      return playAt(l, j);
+    }
+    let j = i + 1;
+    if (j >= l.tracks.length) {
+      if (auto && state.repeat === "off") { setPlayIcon(false); return; }
+      j = 0;
+    }
+    playAt(l, j);
+  }
+  function prev() {
+    const l = nowList();
+    if (!l || !l.tracks.length) return;
+    if (ready && player.getCurrentTime() > 3) { player.seekTo(0, true); return; }
+    const i = nowIndex();
+    playAt(l, i <= 0 ? l.tracks.length - 1 : i - 1);
+  }
+  function togglePlay() {
+    if (!ready) return;
+    if (!nowTrack()) {
+      const l = viewList();
+      if (l.tracks.length) playAt(l, state.shuffle ? Math.floor(Math.random() * l.tracks.length) : 0);
+      return;
+    }
+    const st = player.getPlayerState();
+    if (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING) player.pauseVideo();
+    else { player.playVideo(); playRequestedAt = Date.now(); checkStarted(); }
+  }
+
+  // ---------- UI ----------
+  const fmt = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`;
+  };
+  function setPlayIcon(playing) {
+    $("playIcon").innerHTML = playing ? '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>' : '<path d="M8 5v14l11-7z"/>';
+    $("play").setAttribute("aria-label", playing ? "Pause" : "Play");
+  }
+  function updateNow() {
+    const t = nowTrack();
+    $("nowTitle").textContent = t ? (t.title || "Loading title…") : "Nothing playing";
+    $("nowAuthor").textContent = t ? (t.author || "") : "Tap a track or press play";
+    document.title = t && t.title ? t.title : "Tube Audio";
+    $("shuffle").classList.toggle("on", !!state.shuffle);
+    $("repeat").classList.toggle("on", state.repeat !== "off");
+    $("repeatOne").textContent = state.repeat === "one" ? "1" : "";
+    $("speed").value = String(state.speed || 1);
+    $("video").classList.toggle("small", !!state.small);
+    $("sizeBtn").textContent = state.small ? "Enlarge video" : "Shrink video";
+  }
+
+  let editing = false;
+  function render() {
+    const sel = $("listSel");
+    sel.innerHTML = "";
+    for (const l of state.lists) {
+      const o = document.createElement("option");
+      o.value = l.id; o.textContent = l.name; sel.appendChild(o);
+    }
+    sel.value = viewList().id;
+
+    const l = viewList(), ul = $("tracks");
+    $("count").textContent = `${l.tracks.length} track${l.tracks.length === 1 ? "" : "s"}`;
+    ul.classList.toggle("editing", editing);
+    ul.innerHTML = "";
+    if (!l.tracks.length) {
+      const d = document.createElement("div");
+      d.className = "empty"; d.textContent = "No tracks yet. Paste a YouTube link above.";
+      ul.appendChild(d); return;
+    }
+    l.tracks.forEach((t, i) => {
+      const li = document.createElement("li");
+      if (state.now && state.now.key === t.key) li.classList.add("cur");
+      if (t.err) li.classList.add("err");
+      const img = document.createElement("img");
+      img.loading = "lazy"; img.alt = ""; img.src = `https://i.ytimg.com/vi/${t.id}/mqdefault.jpg`;
+      const info = document.createElement("div");
+      info.className = "info";
+      const tt = document.createElement("div"); tt.className = "t"; tt.textContent = t.title || "Loading title…";
+      const aa = document.createElement("div"); aa.className = "a"; aa.textContent = t.err ? "Can't be played outside YouTube" : (t.author || "");
+      info.append(tt, aa);
+      info.onclick = () => playAt(l, i);
+      const ed = document.createElement("div"); ed.className = "edit";
+      const mk = (label, title, fn, cls) => { const b = document.createElement("button"); b.textContent = label; b.title = title; if (cls) b.className = cls; b.onclick = fn; return b; };
+      ed.append(
+        mk("↑", "Move up", () => move(l, i, i - 1)),
+        mk("↓", "Move down", () => move(l, i, i + 1)),
+        mk("✕", "Remove", () => { l.tracks.splice(i, 1); save(); render(); updateNow(); }, "del")
+      );
+      li.append(img, info, ed);
+      ul.appendChild(li);
+    });
+  }
+  function move(l, from, to) {
+    if (to < 0 || to >= l.tracks.length) return;
+    const [t] = l.tracks.splice(from, 1);
+    l.tracks.splice(to, 0, t);
+    save(); render();
+  }
+  function status(msg) { $("status").textContent = msg; }
+
+  async function addLinks(text, list) {
+    list = list || viewList();
+    const parts = text.split(/\s+/).map(parse).filter(Boolean);
+    if (!parts.length) { status("No YouTube links found."); return; }
+    let added = 0;
+    for (const p of parts) {
+      let ids = [];
+      if (p.v) ids = [p.v];
+      else if (p.list) { status("Reading playlist…"); ids = await importPlaylist(p.list); if (!ids.length) status("Couldn't read that playlist."); }
+      for (const id of ids) {
+        const t = { key: uid(), id, title: "", author: "" };
+        list.tracks.push(t); queueMeta(t); added++;
+      }
+    }
+    save(); render();
+    if (added) status(`Added ${added} track${added === 1 ? "" : "s"} to “${list.name}”.`);
+  }
+
+  // ---------- Events ----------
+  $("play").onclick = togglePlay;
+  $("next").onclick = () => next(false);
+  $("prev").onclick = prev;
+  $("back15").onclick = () => ready && player.seekTo(Math.max(0, player.getCurrentTime() - 15), true);
+  $("fwd15").onclick = () => ready && player.seekTo(player.getCurrentTime() + 15, true);
+  $("shuffle").onclick = () => { state.shuffle = !state.shuffle; save(); updateNow(); };
+  $("repeat").onclick = () => { state.repeat = { off: "all", all: "one", one: "off" }[state.repeat] || "off"; save(); updateNow(); };
+  $("speed").onchange = (e) => { state.speed = parseFloat(e.target.value); save(); if (ready) player.setPlaybackRate(state.speed); };
+  $("sizeBtn").onclick = () => { state.small = !state.small; save(); updateNow(); };
+
+  const seek = $("seek");
+  seek.addEventListener("input", () => { seeking = true; $("cur").textContent = fmt(seek.value); });
+  seek.addEventListener("change", () => { if (ready) player.seekTo(Number(seek.value), true); seeking = false; });
+
+  $("addBtn").onclick = async () => {
+    const v = $("addInput").value;
+    $("addInput").value = "";
+    await addLinks(v);
+  };
+  $("addInput").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("addBtn").click(); } });
+
+  $("listSel").onchange = (e) => { state.listId = e.target.value; save(); render(); };
+  $("newList").onclick = () => {
+    const name = (prompt("Name for the new list:") || "").trim();
+    if (!name) return;
+    const l = { id: uid(), name, tracks: [] };
+    state.lists.push(l); state.listId = l.id; save(); render();
+  };
+  $("renameList").onclick = () => {
+    const l = viewList();
+    const name = (prompt("Rename list:", l.name) || "").trim();
+    if (name) { l.name = name; save(); render(); }
+  };
+  $("deleteList").onclick = () => {
+    const l = viewList();
+    if (!confirm(`Delete “${l.name}” and its ${l.tracks.length} tracks?`)) return;
+    state.lists = state.lists.filter(x => x.id !== l.id);
+    if (!state.lists.length) state.lists.push({ id: uid(), name: "My Music", tracks: [] });
+    state.listId = state.lists[0].id;
+    save(); render(); updateNow();
+  };
+  $("editBtn").onclick = () => { editing = !editing; $("editBtn").classList.toggle("on", editing); $("editBtn").textContent = editing ? "Done" : "Edit"; render(); };
+
+  $("exportBtn").onclick = () => {
+    const blob = new Blob([JSON.stringify({ lists: state.lists }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "tube-audio-backup.json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $("importBtn").onclick = () => $("importFile").click();
+  $("importFile").onchange = async (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      const lists = (data.lists || []).filter(l => l && Array.isArray(l.tracks));
+      for (const l of lists) {
+        const name = state.lists.some(x => x.name === l.name) ? `${l.name} (imported)` : (l.name || "Imported");
+        state.lists.push({
+          id: uid(), name,
+          tracks: l.tracks.filter(t => t && /^[0-9A-Za-z_-]{11}$/.test(t.id))
+                          .map(t => ({ key: uid(), id: t.id, title: t.title || "", author: t.author || "" }))
+        });
+      }
+      save(); render(); status(`Imported ${lists.length} list${lists.length === 1 ? "" : "s"}.`);
+      state.lists.forEach(l => l.tracks.forEach(queueMeta));
+    } catch (err) { status("That file isn't a valid backup."); }
+  };
+
+  // Progress + resume position
+  let lastSave = 0;
+  setInterval(() => {
+    if (!ready || !player.getDuration) return;
+    const d = player.getDuration() || 0, c = player.getCurrentTime() || 0;
+    if (!seeking) { seek.max = Math.max(1, Math.floor(d)); seek.value = Math.floor(c); $("cur").textContent = fmt(c); }
+    $("dur").textContent = fmt(d);
+    if (state.now && Date.now() - lastSave > 5000) { state.now.time = c; save(); lastSave = Date.now(); }
+  }, 500);
+  window.addEventListener("pagehide", () => { if (ready && state.now) { state.now.time = player.getCurrentTime() || 0; save(); } });
+
+  // ?add=<link> lets a Shortcut drop links straight into the current list
+  const q = new URLSearchParams(location.search);
+  const incoming = q.get("add");
+  if (incoming) {
+    history.replaceState(null, "", location.pathname);
+    addLinks(incoming);
+  }
+
+  render(); updateNow();
+  state.lists.forEach(l => l.tracks.forEach(queueMeta));
+})();
+</script>
+</body>
+</html>
