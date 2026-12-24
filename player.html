@@ -791,6 +791,22 @@
     lastT = c;
     if (state.now && Date.now() - lastSave > 5000) { state.now.time = c; save(); lastSave = Date.now(); }
   }, 500);
+  // When you come back to the player, pick up where YouTube paused it in the background
+  function resumeIfWanted() {
+    if (document.visibilityState !== "visible" || !ready || !wantPlay) return;
+    const st = player.getPlayerState();
+    if (st === YT.PlayerState.PAUSED || st === YT.PlayerState.CUED) {
+      stalledSince = 0;
+      player.playVideo();
+      playRequestedAt = Date.now();
+      checkStarted();
+    }
+  }
+  const resumeSoon = () => setTimeout(resumeIfWanted, 400);
+  document.addEventListener("visibilitychange", resumeSoon);
+  window.addEventListener("pageshow", resumeSoon);
+  window.addEventListener("focus", resumeSoon);
+
   window.addEventListener("pagehide", () => { if (ready && state.now) { state.now.time = player.getCurrentTime() || 0; save(); } });
 
   // ?add=<link> lets a Shortcut drop links in
