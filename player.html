@@ -169,6 +169,8 @@
   .sbox textarea { height: 96px; resize: none; }
   .sbox .row { display: flex; gap: 8px; margin-top: 12px; }
   .sbox .row .btn { flex: 1; padding: 12px 8px; }
+  .pick { max-height: 45vh; overflow-y: auto; -webkit-overflow-scrolling: touch; margin-top: 10px;
+    border-top: 1px solid var(--line); padding-top: 4px; }
   .note { color: var(--dim); font-size: 13px; margin: 0 2px 8px; }
   .warnmsg { color: var(--accent); font-size: 13px; margin: 0 2px 6px; line-height: 1.35; }
 
@@ -439,6 +441,7 @@
   function pump() {
     while (metaN < 3 && metaQ.length) {
       const id = metaQ.shift();
+      if (song(id) && song(id).title) continue;
       metaN++;
       oembed("https://www.youtube.com/watch?v=" + id).then(j => {
         const s = song(id);
@@ -459,6 +462,9 @@
     s = s.trim();
     if (!s) return null;
     if (validId(s)) return { v: s };
+    const ch = (s.match(/\/channel\/(UC[0-9A-Za-z_-]{22})/) || [])[1];
+    if (ch) return { ch };
+    if (/youtube\.com\/@/i.test(s) && !/[?&](v|list)=/.test(s)) return { handle: true };
     const v = (s.match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([0-9A-Za-z_-]{11})/) || [])[1];
     const list = (s.match(/[?&]list=([0-9A-Za-z_-]+)/) || [])[1];
     return (v || list) ? { v, list } : null;
@@ -902,6 +908,85 @@
   }
 
   // ---------- Adding music ----------
+  // An artist/channel's uploads are exposed as playlists named from the channel ID
+  async function readChannel(ch) {
+    for (const prefix of ["UU", "UULF", "UULP"]) {
+      const ids = await importPlaylist(prefix + ch.slice(2));
+      if (ids.length) return [...new Set(ids)];
+    }
+    return [];
+  }
+  function pickFromChannel({ ids, artist, pl }) {
+    return new Promise(resolve => {
+      let stop = false, next = 0;
+      const chosen = new Set(), titles = {};
+      const filterIn = h("input", { type: "search", placeholder: "Filter songs (e.g. Wishing Well)" });
+      const artIn = h("input", { value: artist, placeholder: "Artist" });
+      const addBtn = h("button", { class: "btn primary" });
+      const albBtn = h("button", { class: "btn", text: "Save as album…" });
+      const allBtn = h("button", { class: "btn", text: "All" });
+      const rows = ids.map(id => {
+        const s = song(id);
+        const chk = h("div", { class: "check" });
+        const t = h("div", { class: "t", text: (s && s.title) || "Loading title…" });
+        const li = h("li", { onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); upd(); } },
+          chk, h("img", { class: "thumb", src: thumb(id), alt: "", loading: "lazy" }),
+          h("div", { class: "info" }, t, s && h("div", { class: "a", text: "Already in your library" })));
+        return { id, li, chk, t };
+      });
+      const visible = () => rows.filter(r => r.li.style.display !== "none");
+      function upd() {
+        const q = filterIn.value.trim().toLowerCase();
+        rows.forEach(r => {
+          const on = chosen.has(r.id);
+          r.li.classList.toggle("sel", on);
+          r.chk.textContent = on ? "✓" : "";
+          r.li.style.display = !q || r.t.textContent.toLowerCase().includes(q) ? "" : "none";
+        });
+        const n = chosen.size, vis = visible();
+        addBtn.textContent = n ? `Add ${plural(n, "song")}${pl ? " here" : ""}` : "Add songs";
+        addBtn.disabled = !n; albBtn.disabled = !n;
+        allBtn.textContent = vis.length && vis.every(r => chosen.has(r.id)) ? "None" : "All";
+      }
+      filterIn.oninput = upd;
+      allBtn.onclick = () => {
+        const vis = visible(), all = vis.every(r => chosen.has(r.id));
+        vis.forEach(r => all ? chosen.delete(r.id) : chosen.add(r.id));
+        upd();
+      };
+      const picked = () => ids.filter(id => chosen.has(id));
+      const done = (v) => { stop = true; sheetCb = null; closeSheet(); resolve(v); };
+      addBtn.onclick = () => done({ as: "songs", ids: picked(), artist: artIn.value.trim(), titles });
+      albBtn.onclick = () => {
+        const name = (prompt("Album name for these songs:") || "").trim();
+        if (name) done({ as: "album", name, ids: picked(), artist: artIn.value.trim(), titles });
+      };
+      customSheet([
+        h("div", { class: "stitle", text: `Found ${plural(ids.length, "song")} from this artist` }),
+        h("div", { class: "note", text: "Tick the songs you want. Albums can't be listed from an artist page, but you can group your picks with “Save as album”." }),
+        h("label", { text: "Artist" }), artIn,
+        h("label", { text: "Find" }), filterIn,
+        h("div", { class: "row" }, allBtn, albBtn, addBtn),
+        h("ul", { class: "pick" }, rows.map(r => r.li)),
+        h("button", { class: "sbtn cancel", text: "Cancel", onclick: () => done({ as: "cancel" }) })
+      ], () => { stop = true; resolve({ as: "cancel" }); });
+      upd();
+      // Fetch titles a few at a time; the list fills in as they arrive
+      const work = async () => {
+        while (!stop && next < rows.length) {
+          const r = rows[next++];
+          const s = song(r.id);
+          if (s && s.title) continue;
+          const j = await oembed("https://www.youtube.com/watch?v=" + r.id);
+          if (stop) return;
+          if (j) { titles[r.id] = j.title; r.t.textContent = j.title; }
+          else r.t.textContent = "(title unavailable)";
+          if (filterIn.value.trim()) upd();
+        }
+      };
+      for (let k = 0; k < 4; k++) work();
+    });
+  }
   function askAlbum({ name, artist, count, dup, pl }) {
     return new Promise(resolve => {
       const nameIn = h("input", { value: name, placeholder: "Album name" });
@@ -935,6 +1020,29 @@
           if (addSong(p.v)) newCount++;
           if (pl && !pl.songs.includes(p.v)) pl.songs.push(p.v);
           total++;
+          continue;
+        }
+        if (p.handle) { toast("That's an @name link. Use the artist link with /channel/UC… in it."); continue; }
+        if (p.ch) {
+          toast("Reading the artist's songs…", false, true);
+          const ids = await readChannel(p.ch);
+          if (!ids.length) { toast("Couldn't read songs from that artist page."); continue; }
+          const first = await oembed("https://www.youtube.com/watch?v=" + ids[0]);
+          hideToast();
+          const c = await pickFromChannel({ ids, artist: cleanArtist(first && first.author_name), pl });
+          if (c.as === "cancel" || !c.ids.length) continue;
+          c.ids.forEach(id => {
+            if (addSong(id, c.artist)) newCount++;
+            const s = song(id);
+            if (!s.title && c.titles[id]) s.title = c.titles[id];
+          });
+          if (c.as === "album") {
+            album = { id: uid(), name: c.name, artist: c.artist, songs: c.ids, added: Date.now() };
+            state.albums.push(album);
+          } else if (pl) {
+            c.ids.forEach(id => { if (!pl.songs.includes(id)) pl.songs.push(id); });
+          }
+          total += c.ids.length;
           continue;
         }
         toast("Reading playlist…", false, true);
@@ -971,7 +1079,7 @@
     }
   }
   function openAdd() {
-    const ta = h("textarea", { placeholder: "Paste YouTube song, album or playlist links" });
+    const ta = h("textarea", { placeholder: "Paste YouTube or YouTube Music links: songs, albums, playlists or an artist page" });
     const pl = cur().v === "playlist" ? playlistById(cur().id) : null;
     customSheet([
       h("div", { class: "stitle", text: "Add music" }),
