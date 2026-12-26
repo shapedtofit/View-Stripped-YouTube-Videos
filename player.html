@@ -179,6 +179,8 @@
     background: #3a3a40; color: #fff; border-radius: 12px; padding: 10px 14px; font-size: 14px; display: none;
     align-items: center; gap: 14px; width: max-content; max-width: calc(100% - 32px); box-shadow: 0 6px 20px rgba(0,0,0,.5); }
   .toast.show { display: flex; }
+  .sheet.show ~ .toast { bottom: auto; top: calc(var(--st) + 12px); }
+  .sbox .note { margin-top: 8px; }
   .toast button { color: var(--accent); font-weight: 700; }
 </style>
 </head>
@@ -464,7 +466,8 @@
     if (validId(s)) return { v: s };
     const ch = (s.match(/\/channel\/(UC[0-9A-Za-z_-]{22})/) || [])[1];
     if (ch) return { ch };
-    if (/youtube\.com\/@/i.test(s) && !/[?&](v|list)=/.test(s)) return { handle: true };
+    const hd = !/[?&](v|list)=/.test(s) && (s.match(/youtube\.com\/(@[0-9A-Za-z._-]+)/i) || [])[1];
+    if (hd) return { handle: hd };
     const v = (s.match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([0-9A-Za-z_-]{11})/) || [])[1];
     const list = (s.match(/[?&]list=([0-9A-Za-z_-]+)/) || [])[1];
     return (v || list) ? { v, list } : null;
@@ -916,24 +919,76 @@
     }
     return [];
   }
-  function pickFromChannel({ ids, artist, pl }) {
+  // ---------- YouTube search (needs your own free API key) ----------
+  const decode = (x) => { const t = document.createElement("textarea"); t.innerHTML = x || ""; return t.value; };
+  async function yt(path, params) {
+    if (!state.apiKey) throw new Error("nokey");
+    const u = new URL("https://www.googleapis.com/youtube/v3/" + path);
+    Object.entries(Object.assign({}, params, { key: state.apiKey })).forEach(([k, v]) => u.searchParams.set(k, v));
+    const r = await fetch(u);
+    let j = {};
+    try { j = await r.json(); } catch (e) {}
+    if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
+    return j;
+  }
+  function apiError(e) {
+    const m = String((e && e.message) || e);
+    if (m === "nokey") return "Add your YouTube API key in Settings first.";
+    if (/quota/i.test(m)) return "Today's free YouTube search allowance is used up. It resets overnight (midnight Pacific).";
+    if (/API key not valid|API_KEY_INVALID|keyInvalid/i.test(m)) return "That API key isn't valid. Check it in Settings.";
+    if (/has not been used|is disabled|accessNotConfigured|SERVICE_DISABLED/i.test(m)) return "“YouTube Data API v3” isn't turned on for this key yet. Enable it in Google Cloud and wait a few minutes.";
+    if (/referer|referrer|blocked/i.test(m)) return "The key's website restriction doesn't match this page. Check the restriction in Google Cloud.";
+    return "Search failed: " + m;
+  }
+  function searchLoader(params) {
+    let token = "", finished = false;
+    return async () => {
+      if (finished) return { ids: [], titles: {}, subs: {}, more: false };
+      const j = await yt("search", Object.assign({ part: "snippet", type: "video" }, params, token ? { pageToken: token } : {}));
+      token = j.nextPageToken || ""; finished = !token;
+      const ids = [], titles = {}, subs = {};
+      (j.items || []).forEach(it => {
+        const id = it.id && it.id.videoId;
+        if (!validId(id) || ids.includes(id)) return;
+        ids.push(id);
+        titles[id] = decode(it.snippet.title);
+        subs[id] = cleanArtist(decode(it.snippet.channelTitle));
+      });
+      return { ids, titles, subs, more: !finished };
+    };
+  }
+  // Without a key: works for normal channels that have an uploads list (not auto-generated "Topic" artists)
+  async function readChannel(ch) {
+    for (const prefix of ["UU", "UULF", "UULP"]) {
+      const ids = await importPlaylist(prefix + ch.slice(2));
+      if (ids.length) return { ids: [...new Set(ids)], titles: {}, subs: {}, more: false };
+    }
+    return null;
+  }
+  async function channelFirstBatch(ch) {
+    if (state.apiKey) {
+      const load = searchLoader({ channelId: ch, maxResults: 50 });
+      return { first: await load(), load };
+    }
+    const first = await readChannel(ch);
+    return first ? { first, load: null } : null;
+  }
+
+  // Checklist of songs to add (from an artist page or a search)
+  function pickSongs({ first, load, artist, heading, note, pl }) {
     return new Promise(resolve => {
-      let stop = false, next = 0;
-      const chosen = new Set(), titles = {};
-      const filterIn = h("input", { type: "search", placeholder: "Filter songs (e.g. Wishing Well)" });
-      const artIn = h("input", { value: artist, placeholder: "Artist" });
+      let stop = false, more = !!(first && first.more), loading = false, active = 0, fetchIdx = 0;
+      const ids = [], titles = {}, chosen = new Set(), rows = [];
+      const counts = {};
+      Object.values(first.subs || {}).forEach(a => { if (a) counts[a] = (counts[a] || 0) + 1; });
+      const guess = artist || Object.keys(counts).sort((x, y) => counts[y] - counts[x])[0] || "";
+      const filterIn = h("input", { type: "search", placeholder: "Filter the list (e.g. Wishing Well)" });
+      const artIn = h("input", { value: guess, placeholder: "Artist" });
       const addBtn = h("button", { class: "btn primary" });
       const albBtn = h("button", { class: "btn", text: "Save as album…" });
       const allBtn = h("button", { class: "btn", text: "All" });
-      const rows = ids.map(id => {
-        const s = song(id);
-        const chk = h("div", { class: "check" });
-        const t = h("div", { class: "t", text: (s && s.title) || "Loading title…" });
-        const li = h("li", { onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); upd(); } },
-          chk, h("img", { class: "thumb", src: thumb(id), alt: "", loading: "lazy" }),
-          h("div", { class: "info" }, t, s && h("div", { class: "a", text: "Already in your library" })));
-        return { id, li, chk, t };
-      });
+      const ul = h("ul", { class: "pick" });
+      const moreBtn = h("button", { class: "sbtn", style: "text-align:center;color:var(--accent);font-weight:600", text: "Load more" });
       const visible = () => rows.filter(r => r.li.style.display !== "none");
       function upd() {
         const q = filterIn.value.trim().toLowerCase();
@@ -947,7 +1002,46 @@
         addBtn.textContent = n ? `Add ${plural(n, "song")}${pl ? " here" : ""}` : "Add songs";
         addBtn.disabled = !n; albBtn.disabled = !n;
         allBtn.textContent = vis.length && vis.every(r => chosen.has(r.id)) ? "None" : "All";
+        moreBtn.style.display = more && load ? "" : "none";
       }
+      async function work() {
+        active++;
+        while (!stop && fetchIdx < rows.length) {
+          const r = rows[fetchIdx++];
+          const s = song(r.id);
+          if ((s && s.title) || titles[r.id]) continue;
+          const j = await oembed("https://www.youtube.com/watch?v=" + r.id);
+          if (stop) break;
+          if (j) { titles[r.id] = j.title; r.t.textContent = j.title; } else r.t.textContent = "(title unavailable)";
+          if (filterIn.value.trim()) upd();
+        }
+        active--;
+      }
+      function addRows(batch) {
+        (batch.ids || []).forEach(id => {
+          if (ids.includes(id)) return;
+          ids.push(id);
+          if (batch.titles && batch.titles[id]) titles[id] = batch.titles[id];
+          const s = song(id);
+          const chk = h("div", { class: "check" });
+          const t = h("div", { class: "t", text: (s && s.title) || titles[id] || "Loading title…" });
+          const sub = s ? "Already in your library" : ((batch.subs && batch.subs[id]) || "");
+          const li = h("li", { onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); upd(); } },
+            chk, h("img", { class: "thumb", src: thumb(id), alt: "", loading: "lazy" }),
+            h("div", { class: "info" }, t, sub && h("div", { class: "a", text: sub })));
+          rows.push({ id, li, chk, t });
+          ul.append(li);
+        });
+        while (active < 3 && fetchIdx < rows.length) work();
+        upd();
+      }
+      moreBtn.onclick = async () => {
+        if (loading || !load) return;
+        loading = true; moreBtn.textContent = "Loading…";
+        try { const b = await load(); more = b.more; addRows(b); }
+        catch (e) { toast(apiError(e)); }
+        loading = false; moreBtn.textContent = "Load more"; upd();
+      };
       filterIn.oninput = upd;
       allBtn.onclick = () => {
         const vis = visible(), all = vis.every(r => chosen.has(r.id));
@@ -962,30 +1056,129 @@
         if (name) done({ as: "album", name, ids: picked(), artist: artIn.value.trim(), titles });
       };
       customSheet([
-        h("div", { class: "stitle", text: `Found ${plural(ids.length, "song")} from this artist` }),
-        h("div", { class: "note", text: "Tick the songs you want. Albums can't be listed from an artist page, but you can group your picks with “Save as album”." }),
+        h("div", { class: "stitle", text: heading }),
+        note && h("div", { class: "note", text: note }),
         h("label", { text: "Artist" }), artIn,
         h("label", { text: "Find" }), filterIn,
         h("div", { class: "row" }, allBtn, albBtn, addBtn),
-        h("ul", { class: "pick" }, rows.map(r => r.li)),
+        ul, moreBtn,
         h("button", { class: "sbtn cancel", text: "Cancel", onclick: () => done({ as: "cancel" }) })
       ], () => { stop = true; resolve({ as: "cancel" }); });
-      upd();
-      // Fetch titles a few at a time; the list fills in as they arrive
-      const work = async () => {
-        while (!stop && next < rows.length) {
-          const r = rows[next++];
-          const s = song(r.id);
-          if (s && s.title) continue;
-          const j = await oembed("https://www.youtube.com/watch?v=" + r.id);
-          if (stop) return;
-          if (j) { titles[r.id] = j.title; r.t.textContent = j.title; }
-          else r.t.textContent = "(title unavailable)";
-          if (filterIn.value.trim()) upd();
-        }
-      };
-      for (let k = 0; k < 4; k++) work();
+      addRows(first);
     });
+  }
+  function commitPick(c, pl) {
+    let newCount = 0, album = null;
+    c.ids.forEach(id => {
+      if (addSong(id, c.artist)) newCount++;
+      const s = song(id);
+      if (!s.title && c.titles[id]) s.title = c.titles[id];
+    });
+    if (c.as === "album") {
+      album = { id: uid(), name: c.name, artist: c.artist, songs: c.ids.slice(), added: Date.now() };
+      state.albums.push(album);
+    } else if (pl) {
+      c.ids.forEach(id => { if (!pl.songs.includes(id)) pl.songs.push(id); });
+    }
+    return { newCount, total: c.ids.length, album };
+  }
+  function finishAdd(snap, { newCount, total, album }, pl) {
+    if (!total) { render(); return; }
+    pushUndo(album ? `add “${album.name}”` : `add ${plural(total, "song")}`, snap);
+    save();
+    if (album) { go({ v: "album", id: album.id }); toast(`Saved “${album.name}”`, true); }
+    else {
+      render();
+      toast(newCount ? `Added ${plural(newCount, "song")}${pl ? ` to “${pl.name}”` : ""}`
+                     : (pl ? `Added to “${pl.name}”` : "Already in your library"), true);
+    }
+  }
+  async function runPick(opts) {
+    const pl = cur().v === "playlist" ? playlistById(cur().id) : null;
+    const snap = snapshot();
+    const c = await pickSongs(Object.assign({ pl }, opts));
+    if (c.as === "cancel" || !c.ids.length) return;
+    finishAdd(snap, commitPick(c, pl), pl);
+  }
+  async function openChannel(ch, name) {
+    toast("Loading songs…", false, true);
+    try {
+      const r = await channelFirstBatch(ch);
+      hideToast();
+      if (!r || !r.first.ids.length) { toast("No songs found for that artist."); return; }
+      await runPick({ first: r.first, load: r.load, artist: cleanArtist(name), heading: `Songs by ${cleanArtist(name)}`,
+        note: "Tick the songs you want. Use “Load more” for older ones, and “Save as album” to group them." });
+    } catch (e) { hideToast(); toast(apiError(e)); }
+  }
+  function keyHelp() {
+    sheet("Searching YouTube needs your free YouTube API key. Add it once and it stays on this phone.", [
+      { label: "Enter API Key…", fn: setKey }
+    ]);
+  }
+  function setKey() {
+    const v = prompt("Paste your YouTube Data API key (leave empty to remove it):", state.apiKey || "");
+    if (v === null) return;
+    state.apiKey = v.trim();
+    save();
+    toast(state.apiKey ? "API key saved. Try Search YouTube." : "API key removed.");
+  }
+  function openSearch(initial) {
+    if (!state.apiKey) { keyHelp(); return; }
+    const qIn = h("input", { type: "search", value: initial || "", placeholder: "Artist, song or album" });
+    const msg = h("div", { class: "note" });
+    const results = h("ul", { class: "pick" });
+    let busy = false;
+    const run = async (kind) => {
+      const q = qIn.value.trim();
+      if (!q || busy) return;
+      busy = true; msg.textContent = "Searching…"; results.innerHTML = "";
+      try {
+        if (kind === "songs") {
+          const load = searchLoader({ q, videoCategoryId: "10", maxResults: 25 });
+          const first = await load();
+          busy = false;
+          if (!first.ids.length) { msg.textContent = "No songs found."; return; }
+          sheetCb = null; closeSheet();
+          await runPick({ first, load, heading: `Songs matching “${q}”`, note: "Tick the songs you want. Check the artist name before adding." });
+          return;
+        }
+        if (kind === "albums") {
+          const j = await yt("search", { part: "snippet", type: "playlist", q, maxResults: 25 });
+          const items = j.items || [];
+          msg.textContent = items.length ? "Tap an album to see its songs." : "No albums found. Try Artists instead.";
+          items.forEach(it => {
+            const id = it.id.playlistId, sn = it.snippet;
+            results.append(h("li", { onclick: () => { closeSheet(); addLinks("https://www.youtube.com/playlist?list=" + id); } },
+              h("img", { class: "sq", src: (sn.thumbnails && sn.thumbnails.default && sn.thumbnails.default.url) || "", alt: "" }),
+              h("div", { class: "info" }, h("div", { class: "t", text: decode(sn.title).replace(/^Album\s*[-–]\s*/i, "") }),
+                h("div", { class: "a", text: cleanArtist(decode(sn.channelTitle)) })), h("span", { class: "chev", text: "›" })));
+          });
+        } else {
+          const j = await yt("search", { part: "snippet", type: "channel", q, maxResults: 15 });
+          const items = j.items || [];
+          msg.textContent = items.length ? "Tap an artist to pick from their songs. Names ending in “Topic” are the official music pages." : "No artists found.";
+          items.forEach(it => {
+            const sn = it.snippet, ch = it.id.channelId;
+            results.append(h("li", { onclick: () => { closeSheet(); openChannel(ch, decode(sn.title)); } },
+              h("img", { class: "sq round", src: (sn.thumbnails && sn.thumbnails.default && sn.thumbnails.default.url) || "", alt: "" }),
+              h("div", { class: "info" }, h("div", { class: "t", text: decode(sn.title) }),
+                h("div", { class: "a", text: decode(sn.description || "").slice(0, 80) })), h("span", { class: "chev", text: "›" })));
+          });
+        }
+      } catch (e) { msg.textContent = apiError(e); }
+      busy = false;
+    };
+    qIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); run("songs"); } });
+    customSheet([
+      h("div", { class: "stitle", text: "Search YouTube" }),
+      qIn,
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", text: "Songs", onclick: () => run("songs") }),
+        h("button", { class: "btn", text: "Albums", onclick: () => run("albums") }),
+        h("button", { class: "btn", text: "Artists", onclick: () => run("artists") })),
+      msg, results,
+      h("button", { class: "sbtn cancel", text: "Close", onclick: closeSheet })
+    ]);
   }
   function askAlbum({ name, artist, count, dup, pl }) {
     return new Promise(resolve => {
@@ -1022,27 +1215,34 @@
           total++;
           continue;
         }
-        if (p.handle) { toast("That's an @name link. Use the artist link with /channel/UC… in it."); continue; }
-        if (p.ch) {
+        let ch = p.ch;
+        if (p.handle) {
+          if (!state.apiKey) { toast("Links like youtube.com/@name need your API key (Settings). Or use a /channel/UC… link."); continue; }
+          try {
+            const j = await yt("channels", { part: "id", forHandle: p.handle });
+            ch = j.items && j.items[0] && j.items[0].id;
+          } catch (e) { toast(apiError(e)); continue; }
+          if (!ch) { toast("Couldn't find that artist."); continue; }
+        }
+        if (ch) {
           toast("Reading the artist's songs…", false, true);
-          const ids = await readChannel(p.ch);
-          if (!ids.length) { toast("Couldn't read songs from that artist page."); continue; }
-          const first = await oembed("https://www.youtube.com/watch?v=" + ids[0]);
-          hideToast();
-          const c = await pickFromChannel({ ids, artist: cleanArtist(first && first.author_name), pl });
-          if (c.as === "cancel" || !c.ids.length) continue;
-          c.ids.forEach(id => {
-            if (addSong(id, c.artist)) newCount++;
-            const s = song(id);
-            if (!s.title && c.titles[id]) s.title = c.titles[id];
-          });
-          if (c.as === "album") {
-            album = { id: uid(), name: c.name, artist: c.artist, songs: c.ids, added: Date.now() };
-            state.albums.push(album);
-          } else if (pl) {
-            c.ids.forEach(id => { if (!pl.songs.includes(id)) pl.songs.push(id); });
+          let r = null;
+          try { r = await channelFirstBatch(ch); } catch (e) { hideToast(); toast(apiError(e)); continue; }
+          if (!r || !r.first.ids.length) {
+            toast(state.apiKey ? "No songs found for that artist."
+              : "This is an auto-generated artist page. Add your YouTube API key in Settings to load it.");
+            continue;
           }
-          total += c.ids.length;
+          const firstId = r.first.ids[0];
+          const fo = r.first.subs[firstId] ? null : await oembed("https://www.youtube.com/watch?v=" + firstId);
+          hideToast();
+          const c = await pickSongs({ first: r.first, load: r.load, pl,
+            artist: r.first.subs[firstId] || cleanArtist(fo && fo.author_name),
+            heading: r.first.more ? `Found ${r.first.ids.length}+ songs from this artist` : `Found ${plural(r.first.ids.length, "song")} from this artist`,
+            note: "Tick the songs you want. Albums can't be listed from an artist page, but you can group your picks with “Save as album”." });
+          if (c.as === "cancel" || !c.ids.length) continue;
+          const res = commitPick(c, pl);
+          newCount += res.newCount; total += res.total; if (res.album) album = res.album;
           continue;
         }
         toast("Reading playlist…", false, true);
@@ -1068,15 +1268,7 @@
         total += uniq.length;
       }
     } finally { adding = false; }
-    if (!total) { render(); return; }
-    pushUndo(album ? `add “${album.name}”` : `add ${plural(total, "song")}`, snap);
-    save();
-    if (album) { go({ v: "album", id: album.id }); toast(`Saved “${album.name}”`, true); }
-    else {
-      render();
-      toast(newCount ? `Added ${plural(newCount, "song")}${pl ? ` to “${pl.name}”` : ""}`
-                     : (pl ? `Added to “${pl.name}”` : "Already in your library"), true);
-    }
+    finishAdd(snap, { newCount, total, album }, pl);
   }
   function openAdd() {
     const ta = h("textarea", { placeholder: "Paste YouTube or YouTube Music links: songs, albums, playlists or an artist page" });
@@ -1094,6 +1286,7 @@
           } catch (e) { ta.focus(); toast("Long-press the box and choose Paste."); }
         } }),
         h("button", { class: "btn primary", text: "Add", onclick: () => { const t = ta.value; closeSheet(); addLinks(t); } })),
+      h("button", { class: "btn wide", text: "🔍  Search YouTube instead", onclick: () => { closeSheet(); openSearch(""); } }),
       h("button", { class: "sbtn cancel", text: "Cancel", onclick: closeSheet })
     ]);
   }
@@ -1158,6 +1351,7 @@
           state.keepAwake = !state.keepAwake; save(); updateWake();
           toast(state.keepAwake ? "Screen will stay on while music plays" : "Screen will auto-lock normally");
         } },
+      { label: `YouTube API Key: ${state.apiKey ? "Set (" + state.apiKey.slice(0, 4) + "…)" : "Not set"}`, fn: setKey },
       { label: `Hide Video: ${state.hideVideo ? "On" : "Off"}`, fn: () => { state.hideVideo = !state.hideVideo; vMode = "covered"; save(); applyVideo(); } }
     ]);
   }
@@ -1316,7 +1510,9 @@
     const albs = state.albums.filter(a => m(a.name) || m(a.artist)).slice(0, 20);
     const pls = state.playlists.filter(p => m(p.name));
     const ids = allIds().filter(id => m(song(id).title) || m(artistOf(id))).sort(byTitle).slice(0, 100);
-    if (!ars.length && !albs.length && !pls.length && !ids.length) return empty(main, "No matches.");
+    const ytBtn = h("button", { class: "btn wide", text: `🔍  Search YouTube for “${search}”`, onclick: () => openSearch(search) });
+    if (!ars.length && !albs.length && !pls.length && !ids.length) { empty(main, "Nothing in your library matches."); main.append(ytBtn); return; }
+    main.append(ytBtn);
     if (ars.length) { main.append(h("div", { class: "section", text: "Artists" })); main.append(h("ul", null, ars.map(artistRow))); }
     if (albs.length) { main.append(h("div", { class: "section", text: "Albums" })); main.append(h("ul", null, albs.map(a => albumRow(a, true)))); }
     if (pls.length) { main.append(h("div", { class: "section", text: "Playlists" })); main.append(h("ul", null, pls.map(playlistRow))); }
