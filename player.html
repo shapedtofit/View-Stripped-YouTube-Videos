@@ -48,6 +48,8 @@
   .actions { display: flex; gap: 8px; margin: 10px 0; }
   .actions .btn { flex: 1; }
   .actions .btn.more { flex: none; width: 46px; }
+  .actions.right { justify-content: flex-end; margin: 4px 0 6px; }
+  .actions.right .btn { flex: none; padding: 7px 14px; }
   .vhead { display: flex; gap: 14px; align-items: center; margin: 10px 0 4px; }
   .vhead .art { width: 104px; height: 104px; border-radius: 10px; object-fit: cover; background: var(--panel2); flex: none;
     display: grid; place-items: center; font-size: 36px; font-weight: 700; color: var(--dim); }
@@ -262,6 +264,7 @@
 <script>
 (() => {
   "use strict";
+  const VERSION = "2026-12-26.3";
   const KEY = "tubeAudio.v2", OLD_KEY = "tubeAudio.v1", UNDO_KEY = "tubeAudio.v2.undo";
   const HOST = "https://www.youtube-nocookie.com";
   const DAY = 86400000;
@@ -860,6 +863,8 @@
   }
   function albumMenu(a) {
     sheet(a.name, [
+      { label: "Play", fn: () => startQueue(a.songs, 0, "Album · " + a.name, false) },
+      { label: "Shuffle", fn: () => startQueue(a.songs, rnd(a.songs.length), "Album · " + a.name, true) },
       { label: "Rename Album…", fn: () => {
           const n = (prompt("Album name:", a.name) || "").trim();
           if (n && n !== a.name) { pushUndo("rename album"); a.name = n; save(); render(); }
@@ -869,16 +874,39 @@
           if (n !== null && n.trim() !== a.artist) { pushUndo("change artist"); a.artist = n.trim(); save(); render(); updateNow(); }
         } },
       { label: "Add Album to Playlist…", fn: () => pickPlaylist(a.songs) },
-      { label: "Delete Album", danger: true, fn: () => {
-          if (!confirm(`Delete “${a.name}” and its ${plural(a.songs.length, "song")} from your library? They'll also be removed from playlists and Favorites. (You can Undo.)`)) return;
-          pushUndo(`delete “${a.name}”`);
-          const other = new Set(state.albums.filter(b => b !== a).flatMap(b => b.songs));
-          state.albums = state.albums.filter(b => b !== a);
-          removeSongs(a.songs.filter(id => !other.has(id)));
-          save(); back(); updateNow();
-          toast(`Deleted “${a.name}”`, true);
-        } }
+      { label: "Delete Album…", danger: true, fn: () => deleteAlbums([a]) }
     ]);
+  }
+  // Deleting whole albums or artists removes their songs everywhere (with a clear warning first)
+  function deleteAlbums(list) {
+    if (!list.length) return;
+    const other = new Set(state.albums.filter(a => !list.includes(a)).flatMap(a => a.songs));
+    const ids = [...new Set(list.flatMap(a => a.songs))].filter(id => !other.has(id));
+    const one = list.length === 1, what = one ? `“${list[0].name}”` : `${list.length} albums`;
+    if (!confirm(`Are you sure? This will delete ${one ? "the whole album " + what : "all " + what} from your library.\n\n` +
+        `${plural(ids.length, "song")} will be removed everywhere, including your playlists and Favorites. You can Undo right after.`)) return;
+    pushUndo(`delete ${what}`);
+    state.albums = state.albums.filter(a => !list.includes(a));
+    removeSongs(ids);
+    selecting = false; sel.clear();
+    save(); render(); updateNow();
+    toast(`Deleted ${what}`, true);
+  }
+  function deleteArtists(names) {
+    if (!names.length) return;
+    const nameSet = new Set(names);
+    const albs = state.albums.filter(a => nameSet.has(a.artist || "Unknown Artist"));
+    const other = new Set(state.albums.filter(a => !albs.includes(a)).flatMap(a => a.songs));
+    const ids = [...new Set(names.flatMap(artistSongIds))].filter(id => !other.has(id));
+    const one = names.length === 1, what = one ? `“${names[0]}”` : `${names.length} artists`;
+    if (!confirm(`Are you sure? This will delete ${one ? "the artist " + what : what} and everything by ${one ? "them" : "them"} from your library.\n\n` +
+        `${plural(albs.length, "album")} and ${plural(ids.length, "song")} will be removed everywhere, including your playlists and Favorites. You can Undo right after.`)) return;
+    pushUndo(`delete ${what}`);
+    state.albums = state.albums.filter(a => !albs.includes(a));
+    removeSongs(ids);
+    selecting = false; sel.clear();
+    save(); render(); updateNow();
+    toast(`Deleted ${what}`, true);
   }
   function playlistMenu(p) {
     sheet(p.name, [
@@ -891,13 +919,16 @@
           pushUndo(`delete “${p.name}”`);
           state.playlists = state.playlists.filter(x => x !== p);
           if (state.queue && state.queue.label === "Playlist · " + p.name) state.queue.label = p.name;
-          save(); back();
+          save(); render();
           toast(`Deleted “${p.name}”`, true);
         } }
     ]);
   }
   function artistMenu(name) {
+    const ids = artistSongIds(name);
     sheet(name, [
+      { label: "Play", fn: () => startQueue(ids, 0, "Artist · " + name, false) },
+      { label: "Shuffle", fn: () => startQueue(ids, rnd(ids.length), "Artist · " + name, true) },
       { label: "Find More Albums on YouTube", fn: () => browseAlbums(null, name) },
       { label: "Rename Artist…", fn: () => {
           const n = (prompt("Artist name (use an existing name to merge):", name) || "").trim();
@@ -906,9 +937,10 @@
           const match = (x) => (x || "Unknown Artist") === name;
           state.albums.forEach(a => { if (match(a.artist)) a.artist = n; });
           Object.values(state.songs).forEach(s => { if (match(s.artist)) s.artist = n; });
-          cur().name = n;
+          if (cur().v === "artist") cur().name = n;
           save(); render(); updateNow();
-        } }
+        } },
+      { label: "Delete Artist…", danger: true, fn: () => deleteArtists([name]) }
     ]);
   }
 
@@ -1507,7 +1539,7 @@
   };
   function openSettings() {
     const last = state.lastBackup ? new Date(state.lastBackup).toLocaleDateString() : "never";
-    sheet(`Last backup: ${last}`, [
+    sheet(`Version ${VERSION} · Last backup: ${last}`, [
       { label: "Save Backup to Files", fn: saveBackup },
       { label: "Restore Backup…", fn: () => $("importFile").click() },
       { label: `Keep Screen Awake While Playing: ${state.keepAwake ? "On" : "Off"}`, fn: () => {
@@ -1584,33 +1616,58 @@
   }
   const empty = (main, text) => main.append(h("div", { class: "empty", text }));
   const chev = () => h("span", { class: "chev", text: "›" });
-  function artistRow(ar) {
+  const moreBtn = (fn) => h("button", { class: "sb", text: "⋯", "aria-label": "More", onclick: (e) => { e.stopPropagation(); fn(); } });
+  function pickRow(key, kids, open) {
+    if (selecting && key) {
+      const on = sel.has(key);
+      return h("li", { class: on ? "sel" : "", onclick: () => { on ? sel.delete(key) : sel.add(key); render(); } },
+        h("div", { class: "check", text: on ? "✓" : "" }), ...kids);
+    }
+    return h("li", { onclick: open.go }, ...kids, moreBtn(open.menu), chev());
+  }
+  function artistRow(ar, selectable) {
     const cov = ar.albums[0] ? ar.albums[0].songs[0] : ar.singles[0];
     const counts = [ar.albums.length && plural(ar.albums.length, "album"), ar.singles.length && plural(ar.singles.length, "song")].filter(Boolean).join(" · ");
-    return h("li", { onclick: () => go({ v: "artist", name: ar.name }) },
+    return pickRow(selectable === true && "ar:" + ar.name, [
       cov ? h("img", { class: "sq round", src: thumb(cov), alt: "", loading: "lazy" }) : h("div", { class: "sq round", text: ar.name[0] }),
-      h("div", { class: "info" }, h("div", { class: "t", text: ar.name }), h("div", { class: "a", text: counts })), chev());
+      h("div", { class: "info" }, h("div", { class: "t", text: ar.name }), h("div", { class: "a", text: counts }))],
+      { go: () => go({ v: "artist", name: ar.name }), menu: () => artistMenu(ar.name) });
   }
-  function albumRow(a, showArtist) {
-    return h("li", { onclick: () => go({ v: "album", id: a.id }) },
+  function albumRow(a, showArtist, selectable) {
+    return pickRow(selectable === true && "al:" + a.id, [
       a.songs[0] ? h("img", { class: "sq", src: thumb(a.songs[0]), alt: "", loading: "lazy" }) : h("div", { class: "sq", text: "♪" }),
       h("div", { class: "info" }, h("div", { class: "t", text: a.name }),
-        h("div", { class: "a", text: (showArtist ? (a.artist || "Unknown Artist") + " · " : "") + plural(a.songs.length, "song") })), chev());
+        h("div", { class: "a", text: (showArtist ? (a.artist || "Unknown Artist") + " · " : "") + plural(a.songs.length, "song") }))],
+      { go: () => go({ v: "album", id: a.id }), menu: () => albumMenu(a) });
   }
   function playlistRow(p) {
-    return h("li", { onclick: () => go({ v: "playlist", id: p.id }) },
+    return pickRow(null, [
       p.songs[0] ? h("img", { class: "sq", src: thumb(p.songs[0]), alt: "", loading: "lazy" }) : h("div", { class: "sq", text: "≡" }),
-      h("div", { class: "info" }, h("div", { class: "t", text: p.name }), h("div", { class: "a", text: plural(p.songs.length, "song") })), chev());
+      h("div", { class: "info" }, h("div", { class: "t", text: p.name }), h("div", { class: "a", text: plural(p.songs.length, "song") }))],
+      { go: () => go({ v: "playlist", id: p.id }), menu: () => playlistMenu(p) });
+  }
+  function listSelect(main, keys, onDelete) {
+    main.append(h("div", { class: "actions right" },
+      h("button", { class: "btn" + (selecting ? " on" : ""), text: selecting ? "Done" : "Select",
+        onclick: () => { selecting = !selecting; sel.clear(); render(); } })));
+    if (!selecting) return;
+    const n = keys.filter(k => sel.has(k)).length;
+    main.append(h("div", { class: "selbar" },
+      h("span", { text: `${n} selected` }),
+      h("button", { text: n === keys.length ? "None" : "All", onclick: () => { if (n === keys.length) sel.clear(); else keys.forEach(k => sel.add(k)); render(); } }),
+      h("button", { class: "danger", text: "Delete…", disabled: !n, onclick: onDelete })));
   }
   function renderArtists(main) {
     const list = artists();
     if (!list.length) return empty(main, "No music yet. Tap ＋ at the top to add a YouTube song, album or playlist link.");
-    main.append(h("ul", null, list.map(artistRow)));
+    listSelect(main, list.map(a => "ar:" + a.name), () => deleteArtists(list.filter(a => sel.has("ar:" + a.name)).map(a => a.name)));
+    main.append(h("ul", null, list.map(a => artistRow(a, true))));
   }
   function renderAlbums(main) {
     if (!state.albums.length) return empty(main, "No albums yet. Add a YouTube album or playlist link with ＋ and choose “Save as album”.");
     const list = state.albums.slice().sort((a, b) => a.name.localeCompare(b.name));
-    main.append(h("ul", null, list.map(a => albumRow(a, true))));
+    listSelect(main, list.map(a => "al:" + a.id), () => deleteAlbums(list.filter(a => sel.has("al:" + a.id))));
+    main.append(h("ul", null, list.map(a => albumRow(a, true, true))));
   }
   function renderPlaylists(main) {
     const list = state.playlists.slice().sort((a, b) => a.name.localeCompare(b.name));
@@ -1750,7 +1807,7 @@
   $("undoBtn").onclick = undo;
   $("addOpen").onclick = openAdd;
   $("settingsBtn").onclick = openSettings;
-  $("search").oninput = (e) => { search = e.target.value.trim(); render(); };
+  $("search").oninput = (e) => { search = e.target.value.trim(); selecting = false; sel.clear(); render(); };
   $("mini").onclick = (e) => { if (!e.target.closest("button")) openFull(); };
   $("mPlay").onclick = togglePlay;
   $("mNext").onclick = () => next(false);
@@ -1823,6 +1880,24 @@
   window.addEventListener("pageshow", resumeSoon);
   window.addEventListener("focus", resumeSoon);
   window.addEventListener("pagehide", () => { if (ready && state.now) { state.now.time = player.getCurrentTime() || 0; save(); } });
+
+  // Check GitHub for a newer copy of this page and offer to reload
+  let updateShown = false;
+  async function checkForUpdate() {
+    if (updateShown || location.protocol === "file:") return;
+    try {
+      const r = await fetch(location.pathname + "?check=" + Date.now(), { cache: "no-store" });
+      const m = (await r.text()).match(/const VERSION = "([^"]+)"/);
+      if (m && m[1] !== VERSION) {
+        updateShown = true;
+        document.querySelector("header .wrap").append(h("div", { class: "banner" },
+          h("span", { text: `A new version (${m[1]}) is available.` }),
+          h("button", { class: "btn primary", text: "Update now", onclick: () => location.reload() })));
+      }
+    } catch (e) {}
+  }
+  setTimeout(checkForUpdate, 1500);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkForUpdate(); });
 
   // ?add=<link> from a Shortcut
   const q = new URLSearchParams(location.search);
