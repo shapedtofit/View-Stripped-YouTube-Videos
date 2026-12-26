@@ -465,9 +465,10 @@
     if (!s) return null;
     if (validId(s)) return { v: s };
     const ch = (s.match(/\/channel\/(UC[0-9A-Za-z_-]{22})/) || [])[1];
-    if (ch) return { ch };
+    const releases = /\/(releases|playlists)\b/i.test(s);
+    if (ch) return { ch, releases };
     const hd = !/[?&](v|list)=/.test(s) && (s.match(/youtube\.com\/(@[0-9A-Za-z._-]+)/i) || [])[1];
-    if (hd) return { handle: hd };
+    if (hd) return { handle: hd, releases };
     const v = (s.match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([0-9A-Za-z_-]{11})/) || [])[1];
     const list = (s.match(/[?&]list=([0-9A-Za-z_-]+)/) || [])[1];
     return (v || list) ? { v, list } : null;
@@ -897,6 +898,7 @@
   }
   function artistMenu(name) {
     sheet(name, [
+      { label: "Find More Albums on YouTube", fn: () => browseAlbums(null, name) },
       { label: "Rename Artist…", fn: () => {
           const n = (prompt("Artist name (use an existing name to merge):", name) || "").trim();
           if (!n || n === name) return;
@@ -1110,6 +1112,160 @@
         note: "Tick the songs you want. Use “Load more” for older ones, and “Save as album” to group them." });
     } catch (e) { hideToast(); toast(apiError(e)); }
   }
+  // ---------- Artist albums (official album playlists start with OLAK5uy_) ----------
+  const norm = (x) => (x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const isFatal = (e) => /nokey|quota|key not valid|API_KEY|keyInvalid|disabled|accessNotConfigured|SERVICE_DISABLED|referer|referrer/i.test(String(e && e.message));
+  const albumKind = (t) => (/^(EP|Single)\s*[-–]/i.exec(t) || [, "Album"])[1].replace(/^./, c => c.toUpperCase());
+  const cleanAlbum = (t) => decode(t).replace(/^(Album|EP|Single)\s*[-–]\s*/i, "").trim();
+  async function channelName(ch) {
+    const j = await yt("channels", { part: "snippet", id: ch });
+    return (j.items && j.items[0] && decode(j.items[0].snippet.title)) || "";
+  }
+  async function findTopic(name) {
+    const j = await yt("search", { part: "snippet", type: "channel", q: cleanArtist(name) + " - Topic", maxResults: 5 });
+    const t = (j.items || []).find(it => /\s-\sTopic$/i.test(decode(it.snippet.title)) && norm(cleanArtist(decode(it.snippet.title))) === norm(cleanArtist(name)));
+    return t ? t.id.channelId : null;
+  }
+  async function findAlbums(ch, name) {
+    const found = new Map();
+    const take = (id, sn) => {
+      if (!/^OLAK5uy_/.test(id || "") || found.has(id)) return;
+      const th = sn.thumbnails || {};
+      found.set(id, { id, raw: decode(sn.title), title: cleanAlbum(sn.title), kind: albumKind(decode(sn.title)),
+        thumb: (th.medium || th.high || th.default || {}).url || "", date: sn.publishedAt || "", count: 0 });
+    };
+    const tryStep = async (fn) => { try { await fn(); } catch (e) { if (isFatal(e)) throw e; } };
+    const channels = ch ? [ch] : [];
+    if (!/\s-\sTopic$/i.test(name || "")) await tryStep(async () => { const t = await findTopic(name); if (t && !channels.includes(t)) channels.push(t); });
+    for (const c of channels) {
+      await tryStep(async () => {
+        let token = "";
+        for (let i = 0; i < 3; i++) {
+          const j = await yt("playlists", Object.assign({ part: "snippet", channelId: c, maxResults: 50 }, token ? { pageToken: token } : {}));
+          (j.items || []).forEach(it => take(it.id, it.snippet));
+          token = j.nextPageToken; if (!token) break;
+        }
+      });
+      await tryStep(async () => {
+        const j = await yt("search", { part: "snippet", type: "playlist", channelId: c, maxResults: 50 });
+        (j.items || []).forEach(it => take(it.id.playlistId, it.snippet));
+      });
+    }
+    await tryStep(async () => {
+      const j = await yt("search", { part: "snippet", type: "playlist", q: cleanArtist(name) + " album", maxResults: 50 });
+      (j.items || []).forEach(it => {
+        if (norm(cleanArtist(decode(it.snippet.channelTitle))) === norm(cleanArtist(name))) take(it.id.playlistId, it.snippet);
+      });
+    });
+    const ids = [...found.keys()];
+    for (let i = 0; i < ids.length; i += 50) {
+      await tryStep(async () => {
+        const j = await yt("playlists", { part: "contentDetails", id: ids.slice(i, i + 50).join(","), maxResults: 50 });
+        (j.items || []).forEach(it => { const a = found.get(it.id); if (a) a.count = it.contentDetails.itemCount || 0; });
+      });
+    }
+    const order = { Album: 0, EP: 1, Single: 2 };
+    return [...found.values()].sort((a, b) => (order[a.kind] - order[b.kind]) || (b.date > a.date ? 1 : b.date < a.date ? -1 : 0));
+  }
+  async function albumTracks(listId) {
+    const out = [];
+    let token = "";
+    try {
+      for (let i = 0; i < 6; i++) {
+        const j = await yt("playlistItems", Object.assign({ part: "snippet", playlistId: listId, maxResults: 50 }, token ? { pageToken: token } : {}));
+        (j.items || []).forEach(it => {
+          const id = it.snippet.resourceId && it.snippet.resourceId.videoId, t = decode(it.snippet.title);
+          if (validId(id) && !/^(Deleted|Private) video$/i.test(t) && !out.some(x => x.id === id)) out.push({ id, title: t });
+        });
+        token = j.nextPageToken; if (!token) break;
+      }
+    } catch (e) { if (isFatal(e)) throw e; }
+    if (!out.length) (await importPlaylist(listId)).forEach(id => out.push({ id, title: "" }));
+    return out;
+  }
+  function pickAlbums({ albums, artist }) {
+    return new Promise(resolve => {
+      const chosen = new Set();
+      const artIn = h("input", { value: artist, placeholder: "Artist" });
+      const addBtn = h("button", { class: "btn primary" });
+      const allBtn = h("button", { class: "btn" });
+      const rows = albums.map(a => {
+        const have = state.albums.some(x => x.src === a.id);
+        const chk = h("div", { class: "check" });
+        const li = h("li", { onclick: () => { chosen.has(a.id) ? chosen.delete(a.id) : chosen.add(a.id); upd(); } },
+          chk, a.thumb ? h("img", { class: "sq", src: a.thumb, alt: "", loading: "lazy" }) : h("div", { class: "sq", text: "♪" }),
+          h("div", { class: "info" }, h("div", { class: "t", text: a.title }),
+            h("div", { class: "a", text: [a.kind, a.count ? plural(a.count, "song") : "", have ? "In your library" : ""].filter(Boolean).join(" · ") })));
+        return { a, li, chk };
+      });
+      function upd() {
+        rows.forEach(r => { const on = chosen.has(r.a.id); r.li.classList.toggle("sel", on); r.chk.textContent = on ? "✓" : ""; });
+        const n = chosen.size;
+        addBtn.textContent = n ? `Add ${n === 1 ? "1 album" : n + " albums"}` : "Add albums";
+        addBtn.disabled = !n;
+        allBtn.textContent = n === rows.length ? "None" : "All";
+      }
+      allBtn.onclick = () => { if (chosen.size === rows.length) chosen.clear(); else rows.forEach(r => chosen.add(r.a.id)); upd(); };
+      const done = (v) => { sheetCb = null; closeSheet(); resolve(v); };
+      addBtn.onclick = () => done({ as: "add", picked: albums.filter(a => chosen.has(a.id)), artist: artIn.value.trim() });
+      customSheet([
+        h("div", { class: "stitle", text: `Found ${albums.length === 1 ? "1 release" : albums.length + " releases"}` }),
+        h("div", { class: "note", text: "Tick the albums, EPs or singles you want. Each one is saved as its own album under the artist." }),
+        h("label", { text: "Artist" }), artIn,
+        h("div", { class: "row" }, allBtn, addBtn),
+        h("ul", { class: "pick" }, rows.map(r => r.li)),
+        h("button", { class: "sbtn cancel", text: "Cancel", onclick: () => done({ as: "cancel" }) })
+      ], () => resolve({ as: "cancel" }));
+      upd();
+    });
+  }
+  async function addAlbums(picked, artist) {
+    const snap = snapshot();
+    let made = 0, lastName = "";
+    try {
+      for (let i = 0; i < picked.length; i++) {
+        const a = picked[i];
+        toast(`Adding ${i + 1} of ${picked.length}: ${a.title}…`, false, true);
+        const tracks = await albumTracks(a.id);
+        if (!tracks.length) continue;
+        tracks.forEach(t => { addSong(t.id, artist); const s = song(t.id); if (!s.title && t.title) s.title = t.title; });
+        state.albums.push({ id: uid(), name: a.title, artist, songs: tracks.map(t => t.id), src: a.id, added: Date.now() });
+        made++; lastName = a.title;
+      }
+    } catch (e) { toast(apiError(e)); }
+    if (!made) { if (!$("toast").classList.contains("show") || /^Adding/.test($("toastText").textContent)) toast("Couldn't read those albums."); return; }
+    pushUndo(made === 1 ? `add “${lastName}”` : `add ${made} albums`, snap);
+    save();
+    go({ v: "artist", name: artist || "Unknown Artist" });
+    toast(made === 1 ? `Added “${lastName}”` : `Added ${made} albums`, true);
+  }
+  async function browseAlbums(ch, name) {
+    if (!state.apiKey) { keyHelp(); return; }
+    toast("Looking for albums…", false, true);
+    let albums;
+    try { albums = await findAlbums(ch, name); }
+    catch (e) { hideToast(); toast(apiError(e)); return; }
+    hideToast();
+    if (!albums.length) { toast("No albums found for this artist on YouTube."); return; }
+    const c = await pickAlbums({ albums, artist: cleanArtist(name) });
+    if (c.as === "add") await addAlbums(c.picked, c.artist || cleanArtist(name));
+  }
+  function artistChoice(name) {
+    return new Promise(resolve => {
+      const done = (v) => { sheetCb = null; closeSheet(); resolve(v); };
+      customSheet([
+        h("div", { class: "stitle", text: name }),
+        h("button", { class: "sbtn", text: "Browse Albums", onclick: () => done("albums") }),
+        h("button", { class: "sbtn", text: "Pick Individual Songs", onclick: () => done("songs") }),
+        h("button", { class: "sbtn cancel", text: "Cancel", onclick: () => done("cancel") })
+      ], () => resolve("cancel"));
+    });
+  }
+  async function openArtist(ch, name) {
+    const c = await artistChoice(cleanArtist(name));
+    if (c === "albums") await browseAlbums(ch, name);
+    else if (c === "songs") await openChannel(ch, name);
+  }
   function keyHelp() {
     sheet("Searching YouTube needs your free YouTube API key. Add it once and it stays on this phone.", [
       { label: "Enter API Key…", fn: setKey }
@@ -1156,10 +1312,10 @@
         } else {
           const j = await yt("search", { part: "snippet", type: "channel", q, maxResults: 15 });
           const items = j.items || [];
-          msg.textContent = items.length ? "Tap an artist to pick from their songs. Names ending in “Topic” are the official music pages." : "No artists found.";
+          msg.textContent = items.length ? "Tap an artist to browse their albums or songs." : "No artists found.";
           items.forEach(it => {
             const sn = it.snippet, ch = it.id.channelId;
-            results.append(h("li", { onclick: () => { closeSheet(); openChannel(ch, decode(sn.title)); } },
+            results.append(h("li", { onclick: () => { closeSheet(); openArtist(ch, decode(sn.title)); } },
               h("img", { class: "sq round", src: (sn.thumbnails && sn.thumbnails.default && sn.thumbnails.default.url) || "", alt: "" }),
               h("div", { class: "info" }, h("div", { class: "t", text: decode(sn.title) }),
                 h("div", { class: "a", text: decode(sn.description || "").slice(0, 80) })), h("span", { class: "chev", text: "›" })));
@@ -1215,14 +1371,21 @@
           total++;
           continue;
         }
-        let ch = p.ch;
+        let ch = p.ch, chName = "";
         if (p.handle) {
           if (!state.apiKey) { toast("Links like youtube.com/@name need your API key (Settings). Or use a /channel/UC… link."); continue; }
           try {
-            const j = await yt("channels", { part: "id", forHandle: p.handle });
+            const j = await yt("channels", { part: "snippet", forHandle: p.handle });
             ch = j.items && j.items[0] && j.items[0].id;
+            chName = ch ? decode(j.items[0].snippet.title) : "";
           } catch (e) { toast(apiError(e)); continue; }
           if (!ch) { toast("Couldn't find that artist."); continue; }
+        }
+        if (ch && state.apiKey) {
+          if (!chName) { try { chName = await channelName(ch); } catch (e) {} }
+          const choice = p.releases ? "albums" : await artistChoice(cleanArtist(chName) || "This artist");
+          if (choice === "cancel") continue;
+          if (choice === "albums") { await browseAlbums(ch, chName); continue; }
         }
         if (ch) {
           toast("Reading the artist's songs…", false, true);
