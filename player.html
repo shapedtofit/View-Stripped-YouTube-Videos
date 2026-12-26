@@ -264,7 +264,7 @@
 <script>
 (() => {
   "use strict";
-  const VERSION = "2026-12-26.3";
+  const VERSION = "2026-12-26.4";
   const KEY = "tubeAudio.v2", OLD_KEY = "tubeAudio.v1", UNDO_KEY = "tubeAudio.v2.undo";
   const HOST = "https://www.youtube-nocookie.com";
   const DAY = 86400000;
@@ -1158,46 +1158,151 @@
     const t = (j.items || []).find(it => /\s-\sTopic$/i.test(decode(it.snippet.title)) && norm(cleanArtist(decode(it.snippet.title))) === norm(cleanArtist(name)));
     return t ? t.id.channelId : null;
   }
+  // Step-by-step notes from the last album lookup, so problems can be diagnosed
+  let lastDiag = [];
+  const diag = (m) => { lastDiag.push(m); };
+  function parseTopicDesc(d) {
+    if (!/Provided to YouTube by/i.test(d || "")) return null;
+    const blocks = d.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean);
+    const i = blocks.findIndex(x => / · /.test(x));
+    if (i < 0 || !blocks[i + 1]) return null;
+    return { album: blocks[i + 1].split("\n")[0].trim(), rel: (d.match(/Released on:\s*(\d{4}-\d{2}-\d{2})/) || [])[1] || "" };
+  }
   async function findAlbums(ch, name) {
+    lastDiag = [`Artist: “${name}”, channel: ${ch || "none"}, version ${VERSION}`];
+    const artist = cleanArtist(name), key = norm(artist);
     const found = new Map();
-    const take = (id, sn) => {
-      if (!/^OLAK5uy_/.test(id || "") || found.has(id)) return;
+    const take = (id, sn, how) => {
+      if (!/^OLAK5uy_/.test(id || "") || found.has(id)) return false;
       const th = sn.thumbnails || {};
-      found.set(id, { id, raw: decode(sn.title), title: cleanAlbum(sn.title), kind: albumKind(decode(sn.title)),
+      found.set(id, { id, title: cleanAlbum(sn.title), kind: albumKind(decode(sn.title)),
         thumb: (th.medium || th.high || th.default || {}).url || "", date: sn.publishedAt || "", count: 0 });
+      return true;
     };
-    const tryStep = async (fn) => { try { await fn(); } catch (e) { if (isFatal(e)) throw e; } };
-    const channels = ch ? [ch] : [];
-    if (!/\s-\sTopic$/i.test(name || "")) await tryStep(async () => { const t = await findTopic(name); if (t && !channels.includes(t)) channels.push(t); });
-    for (const c of channels) {
-      await tryStep(async () => {
-        let token = "";
+    const step = async (label, fn) => {
+      try { await fn(); }
+      catch (e) { diag(`${label}: ERROR ${e && e.message}`); if (isFatal(e)) throw e; }
+    };
+
+    // 1. Find the artist's auto-generated “Topic” music channel (that's where official albums live)
+    let topic = /\s-\sTopic$/i.test(name || "") ? ch : null;
+    if (!topic) await step("find Topic via songs", async () => {
+      const j = await yt("search", { part: "snippet", type: "video", q: artist, videoCategoryId: "10", maxResults: 25 });
+      const hit = (j.items || []).find(it => /\s-\sTopic$/i.test(decode(it.snippet.channelTitle)) && norm(cleanArtist(decode(it.snippet.channelTitle))) === key);
+      topic = hit ? hit.snippet.channelId : null;
+      diag(`find Topic via songs: ${(j.items || []).length} results → ${topic || "no Topic channel"}`);
+    });
+    if (!topic) await step("find Topic via channels", async () => {
+      topic = await findTopic(name);
+      diag(`find Topic via channels: ${topic || "none"}`);
+    });
+
+    // 2. Album playlists listed on the channels
+    for (const c of [ch, topic].filter((x, i, arr) => x && arr.indexOf(x) === i)) {
+      await step(`playlists of ${c}`, async () => {
+        let token = "", total = 0, olak = 0;
         for (let i = 0; i < 3; i++) {
           const j = await yt("playlists", Object.assign({ part: "snippet", channelId: c, maxResults: 50 }, token ? { pageToken: token } : {}));
-          (j.items || []).forEach(it => take(it.id, it.snippet));
+          (j.items || []).forEach(it => { total++; if (take(it.id, it.snippet)) olak++; });
           token = j.nextPageToken; if (!token) break;
         }
-      });
-      await tryStep(async () => {
-        const j = await yt("search", { part: "snippet", type: "playlist", channelId: c, maxResults: 50 });
-        (j.items || []).forEach(it => take(it.id.playlistId, it.snippet));
+        diag(`playlists of ${c}: ${total} playlists, ${olak} albums`);
       });
     }
-    await tryStep(async () => {
-      const j = await yt("search", { part: "snippet", type: "playlist", q: cleanArtist(name) + " album", maxResults: 50 });
-      (j.items || []).forEach(it => {
-        if (norm(cleanArtist(decode(it.snippet.channelTitle))) === norm(cleanArtist(name))) take(it.id.playlistId, it.snippet);
-      });
+
+    // 3. Album playlists from search, checked against the artist by looking at their first song
+    await step("album search", async () => {
+      const j = await yt("search", { part: "snippet", type: "playlist", q: artist + " album", maxResults: 50 });
+      const items = j.items || [];
+      let olak = 0, kept = 0;
+      for (const it of items) {
+        const id = it.id.playlistId;
+        if (!/^OLAK5uy_/.test(id || "") || found.has(id)) continue;
+        olak++;
+        let ok = norm(cleanArtist(decode(it.snippet.channelTitle))) === key;
+        if (!ok) {
+          try {
+            const k = await yt("playlistItems", { part: "snippet", playlistId: id, maxResults: 1 });
+            const f = k.items && k.items[0] && k.items[0].snippet;
+            ok = !!f && norm(cleanArtist(decode(f.videoOwnerChannelTitle || ""))) === key;
+          } catch (e) { if (isFatal(e)) throw e; }
+        }
+        if (ok && take(id, it.snippet)) kept++;
+      }
+      diag(`album search: ${items.length} playlists, ${olak} album-type, ${kept} by this artist`);
     });
-    const ids = [...found.keys()];
+
+    // 4. Fallback: read the Topic channel's songs and group them by the album named in each description
+    if (topic && found.size < 3) await step("songs grouped by album", async () => {
+      const vids = [];
+      let token = "";
+      for (let i = 0; i < 3; i++) {
+        const j = await yt("search", Object.assign({ part: "snippet", type: "video", channelId: topic, maxResults: 50, order: "date" }, token ? { pageToken: token } : {}));
+        (j.items || []).forEach(it => { const v = it.id && it.id.videoId; if (validId(v) && !vids.includes(v)) vids.push(v); });
+        token = j.nextPageToken; if (!token) break;
+      }
+      const groups = new Map();
+      for (let i = 0; i < vids.length; i += 50) {
+        const j = await yt("videos", { part: "snippet", id: vids.slice(i, i + 50).join(",") });
+        (j.items || []).forEach(v => {
+          const info = parseTopicDesc(v.snippet.description);
+          if (!info || !info.album) return;
+          const k = norm(info.album);
+          if (!groups.has(k)) {
+            const th = v.snippet.thumbnails || {};
+            groups.set(k, { id: "d:" + k, title: info.album, kind: "Album", thumb: (th.medium || th.default || {}).url || "", date: info.rel, count: 0, tracks: [] });
+          }
+          const g = groups.get(k);
+          g.tracks.push({ id: v.id, title: decode(v.snippet.title) });
+          if (info.rel > g.date) g.date = info.rel;
+        });
+      }
+      const haveNames = new Set([...found.values()].map(a => norm(a.title)));
+      let added = 0;
+      groups.forEach(g => {
+        if (haveNames.has(norm(g.title))) return;
+        g.count = g.tracks.length;
+        if (g.count === 1 && norm(g.tracks[0].title) === norm(g.title)) g.kind = "Single";
+        found.set(g.id, g); added++;
+      });
+      diag(`songs grouped by album: ${vids.length} songs → ${groups.size} albums (${added} new)`);
+    });
+
+    // Song counts for real album playlists
+    const ids = [...found.keys()].filter(id => /^OLAK/.test(id));
     for (let i = 0; i < ids.length; i += 50) {
-      await tryStep(async () => {
+      await step("counts", async () => {
         const j = await yt("playlists", { part: "contentDetails", id: ids.slice(i, i + 50).join(","), maxResults: 50 });
         (j.items || []).forEach(it => { const a = found.get(it.id); if (a) a.count = it.contentDetails.itemCount || 0; });
       });
     }
+    diag(`Total found: ${found.size}`);
     const order = { Album: 0, EP: 1, Single: 2 };
     return [...found.values()].sort((a, b) => (order[a.kind] - order[b.kind]) || (b.date > a.date ? 1 : b.date < a.date ? -1 : 0));
+  }
+  function showDiag(title) {
+    const text = lastDiag.join("\n");
+    customSheet([
+      h("div", { class: "stitle", text: title }),
+      h("div", { class: "note", style: "white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px", text }),
+      h("button", { class: "btn wide primary", text: "Copy details", onclick: async () => {
+        try { await navigator.clipboard.writeText(text); toast("Copied. Paste it to Claude."); }
+        catch (e) { toast("Couldn't copy. Take a screenshot instead."); }
+      } }),
+      h("button", { class: "sbtn cancel", text: "Close", onclick: closeSheet })
+    ]);
+  }
+  // Albums found from song descriptions: look for the real album playlist (for correct track order), else use the songs found
+  async function resolveDerived(a, artist) {
+    try {
+      const j = await yt("search", { part: "snippet", type: "playlist", q: `${artist} ${a.title}`, maxResults: 10 });
+      const hit = (j.items || []).find(it => /^OLAK5uy_/.test(it.id.playlistId || "") && norm(cleanAlbum(it.snippet.title)) === norm(a.title));
+      if (hit) {
+        const t = await albumTracks(hit.id.playlistId);
+        if (t.length) return { tracks: t, src: hit.id.playlistId };
+      }
+    } catch (e) { if (isFatal(e)) throw e; }
+    return { tracks: a.tracks, src: undefined };
   }
   async function albumTracks(listId) {
     const out = [];
@@ -1222,7 +1327,7 @@
       const addBtn = h("button", { class: "btn primary" });
       const allBtn = h("button", { class: "btn" });
       const rows = albums.map(a => {
-        const have = state.albums.some(x => x.src === a.id);
+        const have = state.albums.some(x => x.src === a.id || (norm(x.name) === norm(a.title) && norm(x.artist) === norm(artist)));
         const chk = h("div", { class: "check" });
         const li = h("li", { onclick: () => { chosen.has(a.id) ? chosen.delete(a.id) : chosen.add(a.id); upd(); } },
           chk, a.thumb ? h("img", { class: "sq", src: a.thumb, alt: "", loading: "lazy" }) : h("div", { class: "sq", text: "♪" }),
@@ -1258,10 +1363,12 @@
       for (let i = 0; i < picked.length; i++) {
         const a = picked[i];
         toast(`Adding ${i + 1} of ${picked.length}: ${a.title}…`, false, true);
-        const tracks = await albumTracks(a.id);
+        let tracks, src = a.id;
+        if (a.tracks) { const r = await resolveDerived(a, artist); tracks = r.tracks; src = r.src; }
+        else tracks = await albumTracks(a.id);
         if (!tracks.length) continue;
         tracks.forEach(t => { addSong(t.id, artist); const s = song(t.id); if (!s.title && t.title) s.title = t.title; });
-        state.albums.push({ id: uid(), name: a.title, artist, songs: tracks.map(t => t.id), src: a.id, added: Date.now() });
+        state.albums.push({ id: uid(), name: a.title, artist, songs: tracks.map(t => t.id), src, added: Date.now() });
         made++; lastName = a.title;
       }
     } catch (e) { toast(apiError(e)); }
@@ -1276,9 +1383,9 @@
     toast("Looking for albums…", false, true);
     let albums;
     try { albums = await findAlbums(ch, name); }
-    catch (e) { hideToast(); toast(apiError(e)); return; }
+    catch (e) { hideToast(); diag("Stopped: " + apiError(e)); showDiag(apiError(e)); return; }
     hideToast();
-    if (!albums.length) { toast("No albums found for this artist on YouTube."); return; }
+    if (!albums.length) { showDiag("No albums found for this artist. Tap “Copy details” and send it to Claude so the cause can be found."); return; }
     const c = await pickAlbums({ albums, artist: cleanArtist(name) });
     if (c.as === "add") await addAlbums(c.picked, c.artist || cleanArtist(name));
   }
@@ -1546,6 +1653,7 @@
           state.keepAwake = !state.keepAwake; save(); updateWake();
           toast(state.keepAwake ? "Screen will stay on while music plays" : "Screen will auto-lock normally");
         } },
+      lastDiag.length && { label: "Show Last Album Lookup Details", fn: () => showDiag("Last album lookup") },
       { label: `YouTube API Key: ${state.apiKey ? "Set (" + state.apiKey.slice(0, 4) + "…)" : "Not set"}`, fn: setKey },
       { label: `Hide Video: ${state.hideVideo ? "On" : "Off"}`, fn: () => { state.hideVideo = !state.hideVideo; vMode = "covered"; save(); applyVideo(); } }
     ]);
