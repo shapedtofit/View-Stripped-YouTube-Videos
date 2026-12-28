@@ -236,7 +236,8 @@
   .fhead .from { cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); }
   .uphead { display: flex; gap: 6px; align-items: center; margin: 8px 0 2px; flex-wrap: wrap; }
   .uphead .chips { margin: 0; flex: 1; }
-  .uphead .go { padding: 6px 10px; border-radius: 8px; background: var(--panel2); font-size: 12px; color: var(--dim); }
+  .go { padding: 6px 10px; border-radius: 8px; background: var(--panel2); font-size: 12px; color: var(--dim); }
+  .uphead .chips button { padding: 7px 10px; }
   .lyrics { white-space: pre-wrap; line-height: 1.55; padding: 8px 4px 24px; }
   .lytools { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
   .lytools .btn { padding: 7px 10px; font-size: 13px; }
@@ -378,7 +379,7 @@
 <script>
 (() => {
   "use strict";
-  const VERSION = "2026-12-27.1";
+  const VERSION = "2026-12-28.2";
   const KEY = "tubeAudio.v2", OLD_KEY = "tubeAudio.v1", UNDO_KEY = "tubeAudio.v2.undo";
   const HOST = "https://www.youtube-nocookie.com";
   const DAY = 86400000;
@@ -401,7 +402,7 @@
       else e.setAttribute(k, v === true ? "" : v);
     }
     for (const c of kids.flat()) {
-      if (c == null || c === false) continue;
+      if (c == null || c === false || c === 0 || c === "") continue;
       e.append(c.nodeType ? c : document.createTextNode(String(c)));
     }
     return e;
@@ -795,6 +796,15 @@
     state.shuffle = !!shuffle;
     playId(first);
   }
+  function shuffleBtn(ids, label, disabled) {
+    const here = !!(state.queue && state.queue.label === label && state.now);
+    const on = here && state.shuffle;
+    return h("button", { class: "btn" + (on ? " on" : ""), text: on ? "⤮ Shuffle: On" : "⤮ Shuffle", disabled,
+      onclick: () => {
+        if (here) { toggleShuffle(); render(); toast(state.shuffle ? "Shuffle on" : "Shuffle off: continuing in order"); }
+        else startQueue(ids, rnd(ids.length), label, true);
+      } });
+  }
   function playFrom(ids, i, label) { startQueue(ids, i, label, state.shuffle, true); }
   function next(auto) {
     if (auto && state.repeat === "one" && state.now && ready) { player.seekTo(0, true); player.playVideo(); wantPlay = true; return; }
@@ -912,9 +922,15 @@
     box.append(h("div", { class: "uphead" },
       h("div", { class: "chips" },
         h("button", { class: fullTab === "queue" ? "on" : "", text: "Up Next", onclick: () => { fullTab = "queue"; renderUpNext(); } }),
-        h("button", { class: fullTab === "lyrics" ? "on" : "", text: "Lyrics" + (s && lyricsOf(s.id) ? "" : " +"), onclick: () => { fullTab = "lyrics"; renderUpNext(); } })),
-      al && h("button", { class: "go", text: "View Album", onclick: () => go({ v: "album", id: al.id }) }),
-      s && h("button", { class: "go", text: "View Artist", onclick: () => go({ v: "artist", name: artistOf(s.id) }) })));
+        h("button", { class: fullTab === "lyrics" ? "on" : "", text: "Lyrics" + (s && lyricsOf(s.id) ? "" : " +"), onclick: () => { fullTab = "lyrics"; renderUpNext(); } }),
+        h("button", { class: fullTab === "facts" ? "on" : "", text: "Facts", onclick: () => { fullTab = "facts"; renderUpNext(); } })),
+      al && h("button", { class: "go", text: "Album ›", onclick: () => jumpTo({ v: "album", id: al.id }) }),
+      s && h("button", { class: "go", text: "Artist ›", onclick: () => jumpTo({ v: "artist", name: artistOf(s.id) }) })));
+    if (fullTab === "facts") {
+      if (s) factsPanel(s.id, box, renderUpNext, () => { fullTab = "queue"; renderUpNext(); });
+      else box.append(h("div", { class: "empty", text: "Nothing playing." }));
+      return;
+    }
     if (fullTab === "lyrics") {
       if (s) lyricsPanel(s.id, box, renderUpNext, () => { fullTab = "queue"; renderUpNext(); });
       else box.append(h("div", { class: "empty", text: "Nothing playing." }));
@@ -947,6 +963,26 @@
   }
 
   // ---------- Sheets & toast ----------
+  // In-app replacement for prompt(): iPhone's pop-up freezes the app, so the next song can't start
+  function askText(title, value, opts) {
+    opts = opts || {};
+    return new Promise(resolve => {
+      const el = h(opts.multiline ? "textarea" : "input", { placeholder: opts.placeholder || "" });
+      if (opts.multiline) el.style.height = "30vh";
+      el.value = value || "";
+      let answered = false;
+      const done = (v) => { if (answered) return; answered = true; sheetCb = null; closeSheet(); resolve(v); };
+      if (!opts.multiline) el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); done(el.value); } });
+      customSheet([
+        h("div", { class: "stitle", text: title }),
+        opts.note && h("div", { class: "note", text: opts.note }),
+        el,
+        h("div", { class: "row" }, h("button", { class: "btn primary", text: opts.ok || "Save", onclick: () => done(el.value) })),
+        h("button", { class: "sbtn cancel", text: "Cancel", onclick: () => done(null) })
+      ], () => { if (!answered) { answered = true; resolve(null); } });
+      setTimeout(() => { el.focus(); if (!opts.multiline) el.select(); }, 60);
+    });
+  }
   let sheetCb = null;
   function customSheet(nodes, onClose) {
     const box = $("sbox");
@@ -1029,8 +1065,8 @@
     sel.clear(); save(); render();
     toast(`Removed ${plural(ids.length, "song")} from “${p.name}”`, true);
   }
-  function newPlaylist() {
-    const name = (prompt("Name for the new playlist:") || "").trim();
+  async function newPlaylist() {
+    const name = ((await askText("New playlist", "", { placeholder: "e.g. Heavy, Christian, Acoustic", ok: "Create" })) || "").trim();
     if (!name) return null;
     const p = { id: uid(), name, songs: [] };
     state.playlists.push(p);
@@ -1047,7 +1083,7 @@
   }
   function pickPlaylist(ids) {
     sheet("Add to Playlist", [
-      { label: "＋ New Playlist…", fn: () => { const snap = snapshot(); const p = newPlaylist(); if (p) addToPlaylist(p, ids, snap); } },
+      { label: "＋ New Playlist…", fn: async () => { const snap = snapshot(); const p = await newPlaylist(); if (p) addToPlaylist(p, ids, snap); } },
       ...state.playlists.slice().sort((a, b) => a.name.localeCompare(b.name)).map(p => ({ label: p.name, fn: () => addToPlaylist(p, ids) }))
     ]);
   }
@@ -1060,17 +1096,24 @@
       { label: "Add to Up Next", fn: () => { state.upNext.push(id); save(); renderUpNext(); toast("Added to Up Next"); } },
       { label: "Rate (Loved / Maybe / Not Loved)…", fn: () => rateMenu([id]) },
       { label: lyricsOf(id) ? "Lyrics" : "Lyrics (add)…", fn: () => lyricsSheet(id) },
+      { label: "Song Facts", fn: () => factsSheet(id) },
       { label: "Add to Playlist…", fn: () => pickPlaylist([id]) },
       alb && !(ctx.type === "album" && ctx.id === alb.id) && { label: `Go to Album · ${alb.name}`, fn: () => go({ v: "album", id: alb.id }) },
       ctx.type !== "artist" && { label: `Go to Artist · ${artistOf(id)}`, fn: () => go({ v: "artist", name: artistOf(id) }) },
       { label: "Edit Song Info…", fn: () => {
-          const t = prompt("Song title:", s.title || "");
-          if (t === null) return;
-          const a = prompt("Artist (for songs not in an album):", s.artist || "");
-          pushUndo("edit song info");
-          s.title = t.trim() || s.title;
-          if (a !== null) s.artist = a.trim();
-          save(); render(); updateNow();
+          const tIn = h("input", { placeholder: "Song title" }), aIn = h("input", { placeholder: "Artist" });
+          tIn.value = s.title || ""; aIn.value = s.artist || "";
+          customSheet([
+            h("div", { class: "stitle", text: "Edit song info" }),
+            h("label", { text: "Title" }), tIn,
+            h("label", { text: "Artist (used when the song isn't in an album)" }), aIn,
+            h("div", { class: "row" }, h("button", { class: "btn primary", text: "Save", onclick: () => {
+              pushUndo("edit song info");
+              s.title = tIn.value.trim() || s.title; s.artist = aIn.value.trim();
+              closeSheet(); save(); render(); updateNow();
+            } })),
+            h("button", { class: "sbtn cancel", text: "Cancel", onclick: closeSheet })
+          ]);
         } },
       ctx.type === "playlist" && { label: "Remove from this Playlist", fn: () => removeFromPlaylist(ctx.id, [id]) },
       { label: "Delete from Library", danger: true, fn: () => confirmDelete([id]) }
@@ -1236,15 +1279,107 @@
       return g ? g["first-release-date"].slice(0, 4) : "";
     } catch (e) { return ""; }
   }
+  // YouTube descriptions often carry a re-release date, so both sources are checked and the earliest year wins
+  function earliest(...ys) {
+    const ok = ys.filter(y => /^\d{4}$/.test(y || "")).sort();
+    return ok[0] || "";
+  }
+  async function ytYears(ids) {
+    if (!state.apiKey || !ids.length) return "";
+    try {
+      const j = await yt("videos", { part: "snippet", id: ids.slice(0, 3).join(",") });
+      return earliest(...(j.items || []).map(v => descYear(v.snippet.description)));
+    } catch (e) { return ""; }
+  }
   async function albumYear(a, artist) {
-    let y = "";
-    if (state.apiKey && a.songs && a.songs.length) {
-      try {
-        const j = await yt("videos", { part: "snippet", id: a.songs.slice(0, 3).join(",") });
-        for (const v of j.items || []) { y = descYear(v.snippet.description); if (y) break; }
-      } catch (e) {}
+    const [yt1, mb] = await Promise.all([ytYears(a.songs || []), mbYear(artist || a.artist, a.name)]);
+    const year = earliest(yt1, mb);
+    return { year, source: !year ? "" : year === mb ? "MusicBrainz" : "YouTube" };
+  }
+
+  // ---------- Song facts (Wikipedia: free to reuse with credit) ----------
+  const factsOf = (id) => (state.facts && state.facts[id]) || null;
+  async function wikiSearch(q) {
+    const r = await fetch("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=5&srsearch=" + encodeURIComponent(q));
+    const j = await r.json();
+    return ((j.query && j.query.search) || []).map(x => x.title);
+  }
+  async function wikiSummary(title) {
+    const r = await fetch("https://en.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(title.replace(/ /g, "_")));
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j.extract || j.type === "disambiguation") return null;
+    return { title: j.title, text: j.extract, desc: j.description || "", url: (j.content_urls && j.content_urls.mobile && j.content_urls.mobile.page) || ("https://en.wikipedia.org/wiki/" + encodeURIComponent(j.title)) };
+  }
+  // Find an article that is really about this song / album / artist
+  async function wikiFind(q, ok) {
+    try {
+      for (const t of (await wikiSearch(q)).slice(0, 4)) {
+        const sm = await wikiSummary(t);
+        if (sm && ok(sm)) return sm;
+      }
+    } catch (e) {}
+    return null;
+  }
+  async function findFacts(id) {
+    const s = song(id) || {}, ar = artistOf(id), al = albumOf(id);
+    const title = cleanTitle(s.title || "", [ar]).replace(/\s*[\(\[].*?[\)\]]/g, "").trim();
+    const hasArtist = (sm) => ar !== "Unknown Artist" && norm(sm.text + " " + sm.desc).includes(norm(ar));
+    state.wiki = state.wiki || {};
+    const songSm = title ? await wikiFind(`"${title}" ${ar} song`, sm =>
+      norm(sm.title).includes(norm(title)) && hasArtist(sm) && /song|single|track/i.test(sm.desc + " " + sm.text.slice(0, 200))) : null;
+    const alKey = al ? "al:" + norm(ar) + "|" + norm(al.name) : "";
+    if (al && !state.wiki[alKey]) state.wiki[alKey] = (await wikiFind(`"${al.name}" ${ar} album`, sm =>
+      norm(sm.title).includes(norm(al.name)) && hasArtist(sm) && /album|ep\b|record/i.test(sm.desc + " " + sm.text.slice(0, 200)))) || false;
+    const arKey = "ar:" + norm(ar);
+    if (ar !== "Unknown Artist" && !state.wiki[arKey]) state.wiki[arKey] = (await wikiFind(`${ar} band musician`, sm =>
+      norm(sm.title).startsWith(norm(ar)) && /band|singer|rapper|musician|group|artist|duo|songwriter/i.test(sm.desc + " " + sm.text.slice(0, 200)))) || false;
+    state.facts = state.facts || {};
+    const prev = state.facts[id] || {};
+    state.facts[id] = { song: songSm || null, notes: prev.notes || "", at: Date.now() };
+    save();
+  }
+  function factsQuery(id) { return lyricsQuery(id).replace(/ lyrics$/, " song meaning facts"); }
+  function factsPanel(id, host, refresh, closeBtn) {
+    const f = factsOf(id), ar = artistOf(id), al = albumOf(id);
+    const alSm = al && state.wiki && state.wiki["al:" + norm(ar) + "|" + norm(al.name)];
+    const arSm = state.wiki && state.wiki["ar:" + norm(ar)];
+    const tools = h("div", { class: "lytools" },
+      closeBtn && h("button", { class: "btn", text: "✕", "aria-label": "Close facts", onclick: closeBtn }),
+      h("button", { class: "btn primary", text: f ? "Refresh" : "Find facts", onclick: async (e) => {
+        const b = e.currentTarget; b.textContent = "Looking…"; b.disabled = true;
+        await findFacts(id); refresh();
+        const g = factsOf(id);
+        toast(g && g.song ? "Found an article about this song" : "No article for this song itself; showing the album and artist instead");
+      } }),
+      h("button", { class: "btn", text: "Search Google", onclick: () => { try { window.open("https://www.google.com/search?q=" + encodeURIComponent(factsQuery(id)), "_blank"); } catch (e) {} } }),
+      h("button", { class: "btn", text: f && f.notes ? "Edit my notes" : "Add my notes", onclick: async () => {
+        const t = await askText("My notes about this song", (f && f.notes) || "", { multiline: true, note: "Paste or type anything you found, like the story behind the song." });
+        if (t === null) return;
+        state.facts = state.facts || {};
+        state.facts[id] = Object.assign({ song: null, at: Date.now() }, state.facts[id] || {}, { notes: t.trim() });
+        save(); refresh(); render();
+      } }));
+    host.append(tools);
+    if (!f && !alSm && !arSm) {
+      host.append(h("div", { class: "empty", text: "Tap “Find facts” to look this song up on Wikipedia. Many album tracks don't have their own article, so you'll often see the album and artist instead." }));
+      return;
     }
-    return y || mbYear(artist || a.artist, a.name);
+    const block = (label, sm) => sm && h("div", { style: "margin:10px 4px 14px" },
+      h("div", { class: "section", style: "margin:0 0 4px", text: label + " · " + sm.title }),
+      h("div", { class: "lyrics", style: `font-size:${(state.lyricSize || 16) - 1}px;padding:0`, text: sm.text }),
+      h("button", { class: "go", style: "margin-top:6px", text: "From Wikipedia ›", onclick: () => { try { window.open(sm.url, "_blank"); } catch (e) {} } }));
+    if (f && f.notes) host.append(h("div", { style: "margin:10px 4px 14px" }, h("div", { class: "section", style: "margin:0 0 4px", text: "My notes" }),
+      h("div", { class: "lyrics", style: "padding:0", text: f.notes })));
+    [block("Song", f && f.song), block("Album", alSm), block("Artist", arSm)].forEach(x => { if (x) host.append(x); });
+    if (f && !f.song) host.append(h("div", { class: "note", text: "Wikipedia has no article for this song itself." }));
+  }
+  function factsSheet(id) {
+    const holder = h("div");
+    const refresh = () => { holder.innerHTML = ""; factsPanel(id, holder, refresh); };
+    customSheet([h("div", { class: "stitle", text: `Facts · ${(song(id) || {}).title || ""}` }), holder,
+      h("button", { class: "sbtn cancel", text: "Close", onclick: closeSheet })]);
+    refresh();
   }
 
   // Release year of an album, read from its first song's description (about 1 unit of the daily allowance)
@@ -1256,9 +1391,11 @@
       return v ? descYear(v.snippet.description) : "";
     } catch (e) { return ""; }
   }
-  async function fillYears(list) {
-    const need = list.filter(a => !a.year && a.songs[0]);
+  async function fillYears(list, recheck) {
+    const need = list.filter(a => (recheck || !a.year) && a.songs[0]);
     if (!need.length) { toast("Every album already has a year."); return; }
+    const before = new Map(need.map(a => [a, a.year || ""]));
+    need.forEach(a => { a._yt = ""; });
     const snap = snapshot();
     let n = 0;
     // 1. YouTube song descriptions (checks up to 3 songs per album), if you have a key
@@ -1266,27 +1403,30 @@
       toast("Looking up years on YouTube…", false, true);
       try {
         for (let pass = 0; pass < 3; pass++) {
-          const todo = need.filter(a => !a.year && a.songs[pass]);
+          const todo = need.filter(a => a.songs[pass]);
           for (let i = 0; i < todo.length; i += 50) {
             const chunk = todo.slice(i, i + 50);
             const j = await yt("videos", { part: "snippet", id: chunk.map(a => a.songs[pass]).join(",") });
             const byId = {};
             (j.items || []).forEach(v => { const y = descYear(v.snippet.description); if (y) byId[v.id] = y; });
-            chunk.forEach(a => { if (byId[a.songs[pass]]) { a.year = byId[a.songs[pass]]; n++; } });
+            chunk.forEach(a => { if (byId[a.songs[pass]]) a._yt = earliest(a._yt, byId[a.songs[pass]]); });
           }
         }
       } catch (e) { if (isFatal(e)) toast(apiError(e)); }
     }
-    // 2. MusicBrainz for anything still missing (about one album per second)
-    const rest = need.filter(a => !a.year);
-    for (let i = 0; i < rest.length; i++) {
-      toast(`Looking up years… ${i + 1} of ${rest.length}`, false, true);
-      const y = await mbYear(rest[i].artist, rest[i].name);
-      if (y) { rest[i].year = y; n++; }
+    // 2. MusicBrainz for every album (about one per second); the earliest year wins
+    for (let i = 0; i < need.length; i++) {
+      toast(`Checking release years… ${i + 1} of ${need.length}`, false, true);
+      const a = need[i];
+      const y = earliest(a._yt, await mbYear(a.artist, a.name));
+      delete a._yt;
+      if (y) a.year = y;
+      if ((a.year || "") !== before.get(a)) n++;
     }
-    if (n) { pushUndo("fill in years", snap); save(); render(); }
+    if (n) { pushUndo(recheck ? "recheck years" : "fill in years", snap); save(); render(); }
     const left = need.filter(a => !a.year).length;
-    toast(n ? `Filled in ${plural(n, "year")}${left ? `; ${left} not found (use Edit Album Info → Find year)` : ""}` : "Couldn't find years for these albums. Try Edit Album Info → Search Google.", n > 0);
+    toast(n ? `${recheck ? "Updated" : "Filled in"} ${plural(n, "year")}${left ? `; ${left} not found (use Edit Album Info → Find year)` : ""}`
+            : (recheck ? "All years already match." : "Couldn't find years for these albums. Try Edit Album Info → Search Google."), n > 0);
   }
   // Titles like "ONE (2023)", "2023 - ONE" or "ONE - 2023"
   function splitYear(name) {
@@ -1480,9 +1620,10 @@
       h("div", { class: "row" },
         h("button", { class: "btn", text: "Find year", onclick: async (e) => {
           const b = e.currentTarget; b.textContent = "Looking…"; b.disabled = true;
-          const y = await albumYear({ name: nameIn.value.trim() || a.name, artist: artIn.value.trim(), songs: a.songs }, artIn.value.trim());
+          const r = await albumYear({ name: nameIn.value.trim() || a.name, artist: artIn.value.trim(), songs: a.songs }, artIn.value.trim());
           b.textContent = "Find year"; b.disabled = false;
-          if (y) { yearIn.value = y; toast(`Found ${y}. Tap Save to keep it.`); }
+          const y = r.year;
+          if (y) { yearIn.value = y; toast(`Found ${y} (${r.source}). Tap Save to keep it.`); }
           else toast("Not found. Try Search Google.");
         } }),
         h("button", { class: "btn", text: "Search Google", onclick: () => {
@@ -1542,8 +1683,8 @@
   }
   function playlistMenu(p) {
     sheet(p.name, [
-      { label: "Rename Playlist…", fn: () => {
-          const n = (prompt("Playlist name:", p.name) || "").trim();
+      { label: "Rename Playlist…", fn: async () => {
+          const n = ((await askText("Rename playlist", p.name)) || "").trim();
           if (n && n !== p.name) { pushUndo("rename playlist"); p.name = n; save(); render(); }
         } },
       { label: "Delete Playlist (songs stay in your library)", danger: true, fn: () => {
@@ -1566,9 +1707,10 @@
       { label: "Add All Songs to Playlist…", fn: () => pickPlaylist(artistSongIds(name)) },
       { label: "Find Albums Automatically", fn: () => browseAlbums(null, name) },
       { label: "Fill In Missing Album Years", fn: () => fillYears(state.albums.filter(a => (a.artist || "Unknown Artist") === name)) },
+      { label: "Recheck All Album Years", fn: () => fillYears(state.albums.filter(a => (a.artist || "Unknown Artist") === name), true) },
       { label: "Clean Up Song Titles…", fn: () => cleanupTitles(artistSongIds(name), name) },
-      { label: "Rename Artist…", fn: () => {
-          const n = (prompt("Artist name (use an existing name to merge):", name) || "").trim();
+      { label: "Rename Artist…", fn: async () => {
+          const n = ((await askText("Rename artist", name, { note: "Use an existing artist's name to merge the two." })) || "").trim();
           if (!n || n === name) return;
           pushUndo("rename artist");
           const match = (x) => (x || "Unknown Artist") === name;
@@ -1737,9 +1879,13 @@
       const picked = () => ids.filter(id => chosen.has(id));
       const done = (v) => { stop = true; sheetCb = null; closeSheet(); resolve(v); };
       addBtn.onclick = () => done({ as: "songs", ids: picked(), artist: artIn.value.trim(), titles });
+      const albName = h("input", { placeholder: "Album name for the ticked songs" });
+      albName.style.display = "none";
       albBtn.onclick = () => {
-        const name = (prompt("Album name for these songs:") || "").trim();
-        if (name) done({ as: "album", name, ids: picked(), artist: artIn.value.trim(), titles });
+        if (albName.style.display === "none") { albName.style.display = ""; albBtn.textContent = "Save album"; albName.focus(); return; }
+        const name = albName.value.trim();
+        if (!name) { albName.focus(); toast("Type the album name first."); return; }
+        done({ as: "album", name, ids: picked(), artist: artIn.value.trim(), titles });
       };
       customSheet([
         h("div", { class: "stitle", text: heading }),
@@ -1747,6 +1893,7 @@
         h("label", { text: "Artist" }), artIn,
         h("label", { text: "Find" }), filterIn,
         h("div", { class: "row" }, allBtn, albBtn, addBtn),
+        albName,
         ul, moreBtn,
         h("button", { class: "sbtn cancel", text: "Cancel", onclick: () => done({ as: "cancel" }) })
       ], () => { stop = true; resolve({ as: "cancel" }); });
@@ -2007,7 +2154,7 @@
         const src = a.tracks ? undefined : a.id;
         if (!tracks.length) continue;
         tracks.forEach(t => { addSong(t.id, artist); const s = song(t.id); if (!s.title && t.title) s.title = cleanTitle(t.title, [artist]); });
-        const year = (a.tracks && /^\d{4}/.test(a.date || "")) ? a.date.slice(0, 4) : await yearOf(tracks[0].id);
+        const year = earliest((a.tracks && /^\d{4}/.test(a.date || "")) ? a.date.slice(0, 4) : await yearOf(tracks[0].id), await mbYear(artist, a.title));
         state.albums.push({ id: uid(), name: a.title, artist, year, songs: tracks.map(t => t.id), src, added: Date.now() });
         made++; lastName = a.title;
       }
@@ -2128,8 +2275,8 @@
     bar.innerHTML = "";
     if (!c) return;
     bar.append(
-      h("div", { class: "t", text: `Adding albums for ${c.artist || "this artist"}`, onclick: () => {
-        const n = prompt("Artist name for these albums:", c.artist || "");
+      h("div", { class: "t", text: `Adding albums for ${c.artist || "this artist"} ✎`, onclick: async () => {
+        const n = await askText("Artist name for these albums", c.artist || "");
         if (n !== null && n.trim()) { c.artist = n.trim(); save(); renderCollect(); }
       } }),
       h("div", { class: "a", text: c.n
@@ -2179,10 +2326,9 @@
     const existing = artists().find(a => norm(a.name) === norm(artist));
     if (existing) artist = existing.name;
     if (c && artist) { c.artist = artist; c.guessed = false; }
-    let year = await yearOf(ids[0]);
-    if (!year && name) year = await mbYear(artist, name);
+    let year = earliest(await yearOf(ids[0]), name ? await mbYear(artist, name) : "");
     hideToast();
-    if (!name) name = (prompt("Album name:") || "").trim() || "Untitled album";
+    if (!name) name = ((await askText("Album name", "", { note: "YouTube didn't give this album's name." })) || "").trim() || "Untitled album";
     const again = state.albums.find(a => a.src === listId); // final check, right before saving
     if (again) { toast(`Already have “${again.name}”`); return; }
     const snap = snapshot(), uniq = [...new Set(ids)];
@@ -2198,8 +2344,8 @@
       { label: "Enter API Key…", fn: setKey }
     ]);
   }
-  function setKey() {
-    const v = prompt("Paste your YouTube Data API key (leave empty to remove it):", state.apiKey || "");
+  async function setKey() {
+    const v = await askText("YouTube API key", state.apiKey || "", { note: "Paste your YouTube Data API key. Leave it empty to remove it." });
     if (v === null) return;
     state.apiKey = v.trim();
     save();
@@ -2382,7 +2528,7 @@
 
   // ---------- Backup ----------
   async function saveBackup() {
-    const data = { v: 2, exported: new Date().toISOString(), songs: state.songs, albums: state.albums, playlists: state.playlists, vhist: state.vhist || [], lyrics: state.lyrics || {}, artistPics: state.artistPics || {}, notes: state.notes || [] };
+    const data = { v: 2, exported: new Date().toISOString(), songs: state.songs, albums: state.albums, playlists: state.playlists, vhist: state.vhist || [], lyrics: state.lyrics || {}, artistPics: state.artistPics || {}, notes: state.notes || [], facts: state.facts || {}, wiki: state.wiki || {} };
     const name = "tube-audio-backup-" + new Date().toISOString().slice(0, 10) + ".json";
     const blob = new Blob([JSON.stringify(data, null, 1)], { type: "application/json" });
     const done = () => { state.lastBackup = Date.now(); save(); render(); };
@@ -2429,6 +2575,8 @@
         else state.playlists.push({ id: uid(), name: p.name || "Playlist", songs: ids });
       }
       if (data.lyrics) { state.lyrics = state.lyrics || {}; Object.entries(data.lyrics).forEach(([k, v]) => { if (!state.lyrics[k] && typeof v === "string") state.lyrics[k] = v; }); }
+      if (data.facts) { state.facts = Object.assign({}, data.facts, state.facts || {}); }
+      if (data.wiki) { state.wiki = Object.assign({}, data.wiki, state.wiki || {}); }
       if (Array.isArray(data.notes)) { state.notes = state.notes || []; data.notes.forEach(n => { if (n && n.text && !state.notes.some(x => x.id === n.id)) state.notes.push(n); }); }
       if (data.artistPics) { state.artistPics = Object.assign({}, data.artistPics, state.artistPics || {}); }
       if (Array.isArray(data.vhist)) {
@@ -2443,7 +2591,7 @@
   function openSettings() {
     const last = state.lastBackup ? new Date(state.lastBackup).toLocaleDateString() : "never";
     sheet(`Version ${VERSION} · Last backup: ${last}`, [
-      { label: `My Notes${(state.notes || []).filter(x => !x.done).length ? " (" + state.notes.filter(x => !x.done).length + ")" : ""}`, fn: () => { nav = [{ v: "root" }]; go({ v: "notes" }); } },
+      { label: `My Notes${(state.notes || []).filter(x => !x.done).length ? " (" + state.notes.filter(x => !x.done).length + ")" : ""}`, fn: () => { if (cur().v !== "notes") go({ v: "notes" }); } },
       { label: "Clean Up Song Titles…", fn: () => cleanupTitles(allIds(), "") },
       { label: `Clean Titles Automatically When Adding: ${state.autoClean === false ? "Off" : "On"}`, fn: () => {
           state.autoClean = state.autoClean === false; save();
@@ -2581,12 +2729,6 @@
     vLastT = c;
   }, 300);
 
-  async function readClipboardLink(promptText) {
-    let t = "";
-    try { t = await navigator.clipboard.readText(); }
-    catch (e) { t = prompt(promptText) || ""; }
-    return (t || "").split(/\s+/).map(parse).filter(Boolean)[0] || null;
-  }
   async function videoHandle(t) {
     const p = (t || "").split(/\s+/).map(parse).filter(Boolean)[0];
     if (!p || (!p.v && !p.list)) { toast("No YouTube video link on the clipboard. Copy it again."); return; }
@@ -2696,6 +2838,8 @@
   function render() {
     fixNav();
     const v = cur(), main = $("main"), root = v.v === "root";
+    const ae = document.activeElement, keep = ae && main.contains(ae) && ae.dataset && ae.dataset.keep
+      ? { key: ae.dataset.keep, value: ae.value, a: ae.selectionStart, b: ae.selectionEnd } : null;
     main.innerHTML = "";
     $("backBtn").style.display = root ? "none" : "";
     $("search").style.display = root && (state.tab !== "videos" || search) ? "" : "none";
@@ -2721,6 +2865,11 @@
     else if (v.v === "playlist") { title = "Playlist"; renderPlaylist(main, playlistById(v.id)); }
     else if (v.v === "notes") { title = "My Notes"; renderNotes(main); }
     $("title").textContent = title;
+    // Put back whatever you were typing (redraws happen when songs change)
+    if (keep) {
+      const el = main.querySelector(`[data-keep="${keep.key}"]`);
+      if (el) { el.value = keep.value; el.focus(); try { el.setSelectionRange(keep.a, keep.b); } catch (e) {} }
+    }
   }
 
   function renderRootTop(main) {
@@ -2806,11 +2955,15 @@
   }
   function renderNotes(main) {
     state.notes = state.notes || [];
-    const inp = h("input", { placeholder: "Add a note or update idea…", enterkeyhint: "done" });
+    const inp = h("input", { placeholder: "Add a note or update idea…", enterkeyhint: "done", "data-keep": "note-new" });
+    inp.value = state.noteDraft || "";
+    let draftT = 0;
+    inp.addEventListener("input", () => { state.noteDraft = inp.value; clearTimeout(draftT); draftT = setTimeout(save, 600); });
     const add = () => {
       const t = inp.value.trim();
       if (!t) return;
       state.notes.unshift({ id: uid(), text: t, done: false, at: Date.now() });
+      state.noteDraft = ""; inp.value = "";
       save(); render();
       setTimeout(() => { const i = document.querySelector(".notes-add input"); if (i) i.focus(); }, 30);
     };
@@ -2822,7 +2975,7 @@
       h("div", { class: "info" }, h("div", { class: "t", text: n.text }),
         h("div", { class: "a", text: new Date(n.at).toLocaleDateString(undefined, { month: "short", day: "numeric" }) })),
       moreBtn(() => sheet(n.text.slice(0, 60), [
-        { label: "Edit", fn: () => { const t = prompt("Edit note:", n.text); if (t !== null && t.trim()) { n.text = t.trim(); save(); render(); } } },
+        { label: "Edit", fn: async () => { const t = await askText("Edit note", n.text, { multiline: true }); if (t !== null && t.trim()) { n.text = t.trim(); save(); render(); } } },
         { label: n.done ? "Mark as not done" : "Mark as done", fn: () => { n.done = !n.done; save(); render(); } },
         { label: "Delete", danger: true, fn: () => { state.notes = state.notes.filter(x => x !== n); save(); render(); } }
       ])));
@@ -2832,9 +2985,9 @@
     main.append(h("div", { class: "actions" },
       h("button", { class: "btn", text: "Copy All Notes", onclick: async () => {
         const txt = state.notes.map(x => (x.done ? "[x] " : "[ ] ") + x.text).join("\n");
-        try { await navigator.clipboard.writeText(txt); toast("Notes copied"); } catch (e) { prompt("Copy your notes:", txt); }
+        try { await navigator.clipboard.writeText(txt); toast("Notes copied"); } catch (e) { askText("Select all and copy", txt, { multiline: true, ok: "Done" }); }
       } }),
-      done.length && h("button", { class: "btn", text: "Clear Done", onclick: () => { if (confirm(`Delete ${plural(done.length, "finished note")}?`)) { state.notes = state.notes.filter(x => !x.done); save(); render(); } } })));
+      done.length > 0 && h("button", { class: "btn", text: "Clear Done", onclick: () => { if (confirm(`Delete ${plural(done.length, "finished note")}?`)) { state.notes = state.notes.filter(x => !x.done); save(); render(); } } })));
   }
   function renderAlbums(main) {
     if (!state.albums.length) return empty(main, "No albums yet. Add a YouTube album or playlist link with ＋ and choose “Save as album”.");
@@ -2844,7 +2997,7 @@
   function renderPlaylists(main) {
     const list = state.playlists.slice().sort((a, b) => a.name.localeCompare(b.name));
     main.append(h("ul", null,
-      h("li", { onclick: () => { const snap = snapshot(); const p = newPlaylist(); if (p) { pushUndo("new playlist", snap); save(); go({ v: "playlist", id: p.id }); } } },
+      h("li", { onclick: async () => { const snap = snapshot(); const p = await newPlaylist(); if (p) { pushUndo("new playlist", snap); save(); go({ v: "playlist", id: p.id }); } } },
         h("div", { class: "sq", text: "＋" }), h("div", { class: "info" }, h("div", { class: "t", text: "New Playlist" }))),
       list.map(playlistRow)));
     if (!list.length) empty(main, "Playlists are your own mixes. Songs in them still live once in your library.");
@@ -2888,7 +3041,7 @@
     }
     main.append(h("div", { class: "actions" },
       h("button", { class: "btn primary", text: "▶ Play", onclick: () => startQueue(ids, 0, "Artist · " + name, false) }),
-      h("button", { class: "btn", text: "⤮ Shuffle", onclick: () => startQueue(ids, rnd(ids.length), "Artist · " + name, true) }),
+      shuffleBtn(ids, "Artist · " + name, !ids.length),
       h("button", { class: "btn more", text: "⋯", onclick: () => artistMenu(name) })));
     if (ar.albums.length) {
       albumBanners(main, ar.albums);
@@ -2948,7 +3101,7 @@
     const n = ids.length;
     main.append(h("div", { class: "actions" },
       h("button", { class: "btn primary", text: "▶ Play", disabled: !n, onclick: () => startQueue(ids, 0, ctx.label, false) }),
-      h("button", { class: "btn", text: "⤮ Shuffle", disabled: !n, onclick: () => startQueue(ids, rnd(n), ctx.label, true) }),
+      shuffleBtn(ids, ctx.label, !n),
       !ctx.noSelect && h("button", { class: "btn" + (selecting ? " on" : ""), text: selecting ? "Done" : "Select", disabled: !n,
         onclick: () => { selecting = !selecting; sel.clear(); render(); } }),
       menuFn && h("button", { class: "btn more", text: "⋯", onclick: menuFn })));
@@ -3030,17 +3183,23 @@
   window.addEventListener("resize", () => setTimeout(marquee, 100));
   $("collapse").onclick = closeFull;
   $("fullMore").onclick = () => { if (state.now) songMenu(state.now.id, { type: "player" }); };
-  $("fArtist").onclick = () => { if (state.now) go({ v: "artist", name: artistOf(state.now.id) }); };
-  $("fAlbum").onclick = () => { const al = state.now && albumOf(state.now.id); if (al) go({ v: "album", id: al.id }); };
-  $("fromLabel").onclick = () => {
-    const src = state.queue && state.queue.src;
-    if (!src) return;
-    if (src.v === "root") {
-      nav = [{ v: "root" }]; search = ""; $("search").value = "";
-      state.tab = src.tab || state.tab; if (src.filter) state.ratedFilter = src.filter;
-      closeFull(); save(); render(); window.scrollTo(0, 0);
-    } else { nav = [{ v: "root" }]; go(Object.assign({}, src)); }
-  };
+  // Jumping from the player: Back then goes Album → Artist → Library
+  function jumpTo(view) {
+    search = ""; $("search").value = ""; selecting = false; sel.clear(); reordering = "";
+    if (view.v === "album") {
+      const al = albumById(view.id);
+      if (!al) return;
+      state.tab = "artists";
+      nav = [{ v: "root" }, { v: "artist", name: al.artist || "Unknown Artist" }, { v: "album", id: al.id }];
+    } else if (view.v === "artist") { state.tab = "artists"; nav = [{ v: "root" }, { v: "artist", name: view.name }]; }
+    else if (view.v === "playlist") { state.tab = "playlists"; nav = [{ v: "root" }, { v: "playlist", id: view.id }]; }
+    else if (view.v === "root") { nav = [{ v: "root" }]; state.tab = view.tab || state.tab; if (view.filter) state.ratedFilter = view.filter; }
+    else nav = [{ v: "root" }, view];
+    closeFull(); save(); render(); window.scrollTo(0, 0);
+  }
+  $("fArtist").onclick = () => { if (state.now) jumpTo({ v: "artist", name: artistOf(state.now.id) }); };
+  $("fAlbum").onclick = () => { const al = state.now && albumOf(state.now.id); if (al) jumpTo({ v: "album", id: al.id }); };
+  $("fromLabel").onclick = () => { const src = state.queue && state.queue.src; if (src) jumpTo(Object.assign({}, src)); };
   $("fRate").querySelectorAll("button").forEach(b => { b.onclick = () => {
     if (!state.now) return;
     const s = song(state.now.id);
@@ -3056,7 +3215,7 @@
   $("prev").onclick = prev;
   $("back15").onclick = () => ready && player.seekTo(Math.max(0, player.getCurrentTime() - 15), true);
   $("fwd15").onclick = () => ready && player.seekTo(player.getCurrentTime() + 15, true);
-  $("shuffle").onclick = toggleShuffle;
+  $("shuffle").onclick = () => { toggleShuffle(); render(); };
   $("repeat").onclick = () => { state.repeat = { off: "all", all: "one", one: "off" }[state.repeat] || "off"; save(); updateNow(); };
   $("speed").onchange = (e) => { state.speed = parseFloat(e.target.value); save(); if (ready) player.setPlaybackRate(state.speed); };
   $("sleepSel").onchange = (e) => {
