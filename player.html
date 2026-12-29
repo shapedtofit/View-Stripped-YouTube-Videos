@@ -266,6 +266,24 @@
   .clean .t { white-space: normal; }
   .clean .from { color: var(--dim); font-size: 12px; text-decoration: line-through; white-space: normal; }
 
+  /* Heart ratings */
+  .hrt { position: relative; display: inline-flex; width: 24px; height: 24px; }
+  .hrt svg { width: 100%; height: 100%; }
+  .hrt .trimb { position: absolute; right: -7px; bottom: -5px; width: 15px; height: 15px; border-radius: 50%; background: var(--bg);
+    border: 1px solid var(--line); font-size: 9px; display: grid; place-items: center; color: var(--dim); }
+  .rate button .hrt { width: 22px; height: 22px; }
+  .rate button.on { background: #3a2226 !important; }
+  .sbtn .hrt, .chips .hrt { width: 17px; height: 17px; vertical-align: -3px; margin-right: 8px; }
+  .chips .hrt { margin-right: 4px; width: 15px; height: 15px; }
+  /* Versions & trim */
+  .vers li { align-items: center; }
+  .vers .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: #1f3a2b; color: #6fdc9b; margin-left: 4px; }
+  .vers .badge.cur { background: #3a2226; color: var(--accent); }
+  .vers .sb.box { width: auto; padding: 0 10px; font-size: 13px; }
+  .trimrow { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+  .trimrow input { flex: 1; }
+  .trimrow .btn { white-space: nowrap; }
+
   /* Toast */
   .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--sb) + 80px); z-index: 70;
     background: #3a3a40; color: #fff; border-radius: 12px; padding: 10px 14px; font-size: 14px; display: none;
@@ -274,6 +292,7 @@
   .sheet.show ~ .toast { bottom: auto; top: calc(var(--st) + 12px); }
   .sbox .note { margin-top: 8px; }
   .toast button { color: var(--accent); font-weight: 700; }
+  .toast #toastAct { white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -340,9 +359,9 @@
     <div class="fmeta">
       <div class="info"><div class="t" id="fTitle">Nothing playing</div><div class="a" id="fArtist"></div><div class="alb" id="fAlbum"></div></div>
       <div class="rate" id="fRate">
-        <button class="r-no" data-r="no" aria-label="Not Loved">✕</button>
-        <button class="r-maybe" data-r="maybe" aria-label="Maybe">?</button>
-        <button class="r-love" data-r="love" aria-label="Loved">♥</button>
+        <button class="r-no" data-r="no" aria-label="Not Loved"></button>
+        <button class="r-maybe" data-r="maybe" aria-label="Maybe"></button>
+        <button class="r-love" data-r="love" aria-label="Loved"></button>
       </div>
     </div>
     <div class="seek"><span id="cur">0:00</span><input type="range" id="seek" min="0" max="0" step="1" value="0" aria-label="Seek"><span id="dur">0:00</span></div>
@@ -373,13 +392,13 @@
 </div>
 
 <div class="sheet" id="sheet"><div class="sbox" id="sbox"></div></div>
-<div class="toast" id="toast"><span id="toastText"></span><button id="toastUndo">Undo</button></div>
+<div class="toast" id="toast"><span id="toastText"></span><button id="toastAct" style="display:none"></button><button id="toastUndo">Undo</button></div>
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 
 <script>
 (() => {
   "use strict";
-  const VERSION = "2026-12-28.2";
+  const VERSION = "2026-12-29.1";
   const KEY = "tubeAudio.v2", OLD_KEY = "tubeAudio.v1", UNDO_KEY = "tubeAudio.v2.undo";
   const HOST = "https://www.youtube-nocookie.com";
   const DAY = 86400000;
@@ -653,7 +672,7 @@
         onReady: () => {
           ready = true;
           player.setPlaybackRate(state.speed || 1);
-          if (state.now) player.cueVideoById({ videoId: state.now.id, startSeconds: Math.floor(state.now.time || 0) });
+          if (state.now) { const sx = song(state.now.id) || {}; player.cueVideoById({ videoId: state.now.id, startSeconds: Math.floor(Math.max(state.now.time || 0, sx.start || 0)) }); }
           updateNow();
         },
         onStateChange: (e) => {
@@ -671,6 +690,7 @@
           } else if (e.data === S.PAUSED || e.data === S.ENDED) {
             playing = false;
           }
+          if (e.data === S.ENDED && previewing) { setPlayIcon(false); return; }
           if (e.data === S.ENDED) {
             wantPlay = false;
             if (sleepEnd) { sleepEnd = false; $("sleepSel").value = "0"; toast("Sleep timer: stopped"); }
@@ -681,8 +701,9 @@
         },
         onError: () => {
           wantPlay = false; playing = false;
+          if (previewing) { toast("That version won't play here."); return; }
           const s = state.now && song(state.now.id);
-          if (s) { s.err = true; save(); renderSoon(); }
+          if (s) { s.err = true; save(); renderSoon(); toast(`“${s.title || "This song"}” won't play outside YouTube`, false, false, { label: "Find another", fn: () => findVersions(s.id) }); }
           const n = state.queue ? state.queue.ids.length : 1;
           if (++errorRun < n) setTimeout(() => next(true), 800);
         }
@@ -762,7 +783,11 @@
     state.now = { id, time: 0 };
     save(); render(); updateNow();
     if (!ready) return;
-    player.loadVideoById(id);
+    const sx = song(id);
+    const opts = { videoId: id, startSeconds: Math.floor(sx.start || 0) };
+    if (sx.end) opts.endSeconds = Math.floor(sx.end);
+    player.loadVideoById(opts);
+    endHandled = false;
     wantPlay = true; stalledSince = 0;
     playRequestedAt = Date.now();
     checkStarted();
@@ -807,7 +832,7 @@
   }
   function playFrom(ids, i, label) { startQueue(ids, i, label, state.shuffle, true); }
   function next(auto) {
-    if (auto && state.repeat === "one" && state.now && ready) { player.seekTo(0, true); player.playVideo(); wantPlay = true; return; }
+    if (auto && state.repeat === "one" && state.now && ready) { endHandled = false; player.seekTo((song(state.now.id) || {}).start || 0, true); player.playVideo(); wantPlay = true; return; }
     if (state.upNext && state.upNext.length) { const id = state.upNext.shift(); save(); return playId(id); }
     const q = state.queue;
     if (!q || !q.ids.length) { wantPlay = false; return; }
@@ -831,7 +856,8 @@
     playId(q.ids[p]);
   }
   function prev() {
-    if (ready && player.getCurrentTime() > 3) { player.seekTo(0, true); return; }
+    const st0 = (state.now && (song(state.now.id) || {}).start) || 0;
+    if (ready && player.getCurrentTime() > st0 + 3) { player.seekTo(st0, true); return; }
     const q = state.queue;
     if (!q || !q.ids.length) return;
     q.pos = q.pos <= 0 ? q.ids.length - 1 : q.pos - 1;
@@ -1004,25 +1030,46 @@
     customSheet([
       title && h("div", { class: "stitle", text: title }),
       ...items.filter(Boolean).map(it => h("button", {
-        class: "sbtn" + (it.danger ? " danger" : ""), text: it.label,
+        class: "sbtn" + (it.danger ? " danger" : ""),
         onclick: () => { closeSheet(); it.fn(); }
-      })),
+      }, it.icon || null, it.label)),
       h("button", { class: "sbtn cancel", text: "Cancel", onclick: closeSheet })
     ]);
   }
   let toastTimer = 0;
-  function toast(msg, withUndo, sticky) {
+  function toast(msg, withUndo, sticky, action) {
     $("toastText").textContent = msg;
     $("toastUndo").style.display = withUndo && undoStack.length ? "" : "none";
+    const act = $("toastAct");
+    act.style.display = action ? "" : "none";
+    if (action) { act.textContent = action.label; act.onclick = () => { hideToast(); action.fn(); }; }
     $("toast").classList.add("show");
     clearTimeout(toastTimer);
-    if (!sticky) toastTimer = setTimeout(hideToast, withUndo ? 5000 : 3000);
+    if (!sticky) toastTimer = setTimeout(hideToast, action ? 8000 : withUndo ? 5000 : 3000);
   }
   function hideToast() { $("toast").classList.remove("show"); }
   $("toastUndo").onclick = () => { hideToast(); undo(); };
 
   // ---------- Library actions ----------
-  const RATINGS = { love: ["♥", "Loved"], maybe: ["?", "Maybe"], no: ["✕", "Not Loved"] };
+  const RATINGS = { love: ["♥", "Loved"], maybe: ["½♥", "Maybe"], no: ["💔", "Not Loved"] };
+  // Drawn hearts (not emoji) so all four match: outline, whole, half, broken
+  const HEART_PATH = "M12 20.5s-7.5-4.6-9.6-9.1C1 8.3 2.9 4.5 6.6 4.5c2.2 0 3.9 1.2 5.4 3.1 1.5-1.9 3.2-3.1 5.4-3.1 3.7 0 5.6 3.8 4.2 6.9-2.1 4.5-9.6 9.1-9.6 9.1z";
+  let heartN = 0;
+  function heartSVG(r) {
+    const red = "#ff4d5e", grey = "#8a8a92";
+    if (r === "love") return `<svg viewBox="0 0 24 24"><path d="${HEART_PATH}" fill="${red}" stroke="${red}" stroke-width="1.8"/></svg>`;
+    if (r === "maybe") { const k = "hc" + (++heartN);
+      return `<svg viewBox="0 0 24 24"><defs><clipPath id="${k}"><rect width="12" height="24"/></clipPath></defs><path d="${HEART_PATH}" fill="${red}" clip-path="url(#${k})"/><path d="${HEART_PATH}" fill="none" stroke="${red}" stroke-width="1.8"/></svg>`; }
+    if (r === "no") return `<svg viewBox="0 0 24 24"><path d="${HEART_PATH}" fill="none" stroke="${grey}" stroke-width="1.8"/><path d="M12 7.6 L10.4 11 L13.4 13.4 L11.2 17" fill="none" stroke="${grey}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+    return `<svg viewBox="0 0 24 24"><path d="${HEART_PATH}" fill="none" stroke="${grey}" stroke-width="1.8"/></svg>`;
+  }
+  function heartEl(r, trimmed) {
+    const el = h("span", { class: "hrt" });
+    el.innerHTML = heartSVG(r);
+    if (trimmed) el.append(h("span", { class: "trimb", text: "✂" }));
+    return el;
+  }
+  const isTrimmed = (x) => !!(x && (x.start || x.end));
   const isNo = (id) => song(id) && song(id).rating === "no";
   function setRating(ids, r) {
     ids.forEach(id => { const x = song(id); if (x) { if (r) x.rating = r; else delete x.rating; } });
@@ -1036,21 +1083,23 @@
     const one = ids.length === 1 && song(ids[0]);
     const curR = one ? one.rating : null;
     sheet(one ? (one.title || "Song") : `${plural(ids.length, "song")} selected`, [
-      { label: (curR === "love" ? "✓ " : "") + "♥  Loved", fn: () => setRating(ids, "love") },
-      { label: (curR === "maybe" ? "✓ " : "") + "?  Maybe (give it another chance)", fn: () => setRating(ids, "maybe") },
-      { label: (curR === "no" ? "✓ " : "") + "✕  Not Loved (skip it)", fn: () => setRating(ids, "no") },
+      { icon: heartEl("love"), label: "Loved" + (curR === "love" ? "  ✓" : ""), fn: () => setRating(ids, "love") },
+      { icon: heartEl("maybe"), label: "Maybe (give it another chance)" + (curR === "maybe" ? "  ✓" : ""), fn: () => setRating(ids, "maybe") },
+      { icon: heartEl("no"), label: "Not Loved (skip it)" + (curR === "no" ? "  ✓" : ""), fn: () => setRating(ids, "no") },
       (curR || !one) && { label: "Clear rating", fn: () => setRating(ids, null) },
       { label: "＋ Add to Playlist…", fn: () => pickPlaylist(ids) }
     ]);
   }
   function ratingBtn(id) {
-    const r = song(id) && song(id).rating;
-    return h("button", { class: "sb" + (r ? " r-" + r : ""), text: r ? RATINGS[r][0] : "♡", "aria-label": r ? RATINGS[r][1] : "Rate",
-      onclick: (e) => { e.stopPropagation(); rateMenu([id]); } });
+    const x = song(id), r = x && x.rating;
+    return h("button", { class: "sb", "aria-label": (r ? RATINGS[r][1] : "Rate") + (isTrimmed(x) ? ", trimmed" : ""),
+      onclick: (e) => { e.stopPropagation(); rateMenu([id]); } }, heartEl(r, isTrimmed(x)));
   }
   function confirmDelete(ids) {
     const n = ids.length;
-    if (!confirm(`Delete ${n === 1 ? "this song" : plural(n, "song")} from your library? ${n === 1 ? "It" : "They"} will be removed from every album, playlist and Favorites. (You can Undo.)`)) return;
+    const albs = [...new Set(ids.flatMap(id => state.albums.filter(a => a.songs.includes(id)).map(a => "“" + a.name + "”")))];
+    const where = albs.length > 1 ? ` That includes ${albs.slice(0, 4).join(", ")}${albs.length > 4 ? " and more" : ""}.` : "";
+    if (!confirm(`Delete ${n === 1 ? "this song" : plural(n, "song")} from your library? ${n === 1 ? "It" : "They"} will be removed from every album, playlist and rating list.${where} (You can Undo.)`)) return;
     pushUndo(`delete ${plural(n, "song")}`);
     removeSongs(ids); sel.clear();
     save(); render(); updateNow();
@@ -1094,9 +1143,12 @@
     sheet(s.title || "Song", [
       { label: "Play Next", fn: () => { state.upNext.unshift(id); save(); renderUpNext(); toast("Will play next"); } },
       { label: "Add to Up Next", fn: () => { state.upNext.push(id); save(); renderUpNext(); toast("Added to Up Next"); } },
-      { label: "Rate (Loved / Maybe / Not Loved)…", fn: () => rateMenu([id]) },
+      { label: "Rate…", icon: heartEl(s.rating), fn: () => rateMenu([id]) },
       { label: lyricsOf(id) ? "Lyrics" : "Lyrics (add)…", fn: () => lyricsSheet(id) },
       { label: "Song Facts", fn: () => factsSheet(id) },
+      { label: "Share…", fn: () => shareSong(id) },
+      { label: isTrimmed(s) ? `✂ Trim (${trimLabel(s).slice(2)})…` : "✂ Trim (play only part)…", fn: () => trimSheet(id) },
+      { label: s.err ? "Find a Playable Version…" : "Find Other Versions…", fn: () => findVersions(id) },
       { label: "Add to Playlist…", fn: () => pickPlaylist([id]) },
       alb && !(ctx.type === "album" && ctx.id === alb.id) && { label: `Go to Album · ${alb.name}`, fn: () => go({ v: "album", id: alb.id }) },
       ctx.type !== "artist" && { label: `Go to Artist · ${artistOf(id)}`, fn: () => go({ v: "artist", name: artistOf(id) }) },
@@ -1116,6 +1168,7 @@
           ]);
         } },
       ctx.type === "playlist" && { label: "Remove from this Playlist", fn: () => removeFromPlaylist(ctx.id, [id]) },
+      ctx.type === "album" && { label: "Remove from This Album Only", fn: () => removeFromAlbum(ctx.id, [id]) },
       { label: "Delete from Library", danger: true, fn: () => confirmDelete([id]) }
     ]);
   }
@@ -1382,6 +1435,191 @@
     refresh();
   }
 
+  // ---------- Trim: play only part of a song ----------
+  const parseTime = (t) => {
+    t = (t || "").trim();
+    if (!t) return 0;
+    const parts = t.split(":").map(Number);
+    if (parts.some(isNaN)) return NaN;
+    return parts.reduce((acc, v) => acc * 60 + v, 0);
+  };
+  function trimLabel(x) { return isTrimmed(x) ? `✂ ${fmt(x.start || 0)}–${x.end ? fmt(x.end) : "end"}` : ""; }
+  function trimSheet(id) {
+    const x = song(id);
+    if (!x) return;
+    const playingIt = () => state.now && state.now.id === id && ready;
+    const sIn = h("input", { placeholder: "0:00 (beginning)", inputmode: "numeric" });
+    const eIn = h("input", { placeholder: "end of song", inputmode: "numeric" });
+    sIn.value = x.start ? fmt(x.start) : ""; eIn.value = x.end ? fmt(x.end) : "";
+    const nowBtn = (inp) => h("button", { class: "btn", text: "Use current time", onclick: () => {
+      if (!playingIt()) { toast("Play this song first, then tap at the right moment."); return; }
+      inp.value = fmt(player.getCurrentTime());
+    } });
+    customSheet([
+      h("div", { class: "stitle", text: `Trim · ${x.title || ""}` }),
+      h("div", { class: "note", text: "Only this part will play (in albums, playlists and shuffles too). Type times like 1:42, or tap “Use current time” while it plays." }),
+      h("label", { text: "Start at" }), h("div", { class: "trimrow" }, sIn, nowBtn(sIn)),
+      h("label", { text: "Stop at" }), h("div", { class: "trimrow" }, eIn, nowBtn(eIn)),
+      h("div", { class: "row" },
+        h("button", { class: "btn", text: "Clear trim", onclick: () => {
+          delete x.start; delete x.end; closeSheet(); save(); render(); updateNow(); toast("Plays the whole song again");
+        } }),
+        h("button", { class: "btn primary", text: "Save", onclick: () => {
+          const a = parseTime(sIn.value), b = parseTime(eIn.value);
+          if (isNaN(a) || isNaN(b)) { toast("Use times like 1:42 or 0:30."); return; }
+          if (b && b <= a + 2) { toast("The stop time needs to be after the start time."); return; }
+          if (a) x.start = Math.floor(a); else delete x.start;
+          if (b) x.end = Math.floor(b); else delete x.end;
+          closeSheet(); save(); render(); updateNow();
+          toast(isTrimmed(x) ? `Trimmed to ${trimLabel(x).slice(2)}` : "Plays the whole song");
+          if (playingIt() && x.start && player.getCurrentTime() < x.start) player.seekTo(x.start, true);
+        } })),
+      h("button", { class: "sbtn cancel", text: "Cancel", onclick: closeSheet })
+    ]);
+  }
+
+  // ---------- Share ----------
+  async function shareLink(title, text, url) {
+    try {
+      if (navigator.share) { await navigator.share({ title, text, url }); return; }
+    } catch (e) { if (e && e.name === "AbortError") return; }
+    try { await navigator.clipboard.writeText(url); toast("Link copied"); }
+    catch (e) { askText("Copy this link", url, { ok: "Done" }); }
+  }
+  function shareSong(id) {
+    const x = song(id) || {};
+    const url = "https://youtu.be/" + id + (x.start ? "?t=" + Math.floor(x.start) : "");
+    shareLink(x.title || "Song", `${x.title || "Song"} · ${artistOf(id)}`, url);
+  }
+  function shareAlbum(a) {
+    if (!a.src) { toast("This album wasn't added from an album link, so there's no single link to share."); return; }
+    shareLink(a.name, `${a.name} · ${a.artist || ""}`, "https://www.youtube.com/playlist?list=" + a.src);
+  }
+
+  // ---------- Other versions: compare and swap in place ----------
+  const isoDur = (iso) => { const m = (iso || "").match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/); return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0; };
+  let previewing = null; // { orig, time }
+  function stopPreview() {
+    if (!previewing) return;
+    const p = previewing; previewing = null;
+    if (ready && state.now && state.now.id === p.orig) {
+      const sx = song(p.orig) || {};
+      const opts = { videoId: p.orig, startSeconds: Math.floor(Math.max(p.time, sx.start || 0)) };
+      if (sx.end) opts.endSeconds = sx.end;
+      if (p.wasPlaying) player.loadVideoById(opts); else player.cueVideoById(opts);
+    }
+  }
+  function swapSong(oldId, newId) {
+    if (!validId(newId) || oldId === newId) return;
+    const old = song(oldId);
+    if (!old) return;
+    pushUndo("swap version");
+    state.lyrics = state.lyrics || {}; state.facts = state.facts || {};
+    const ex = song(newId);
+    if (ex) {
+      // Already in your library: keep that entry, fill in anything it's missing from the old one
+      ["rating", "lastPlayed"].forEach(k => { if (!ex[k] && old[k]) ex[k] = old[k]; });
+      ex.plays = (ex.plays || 0) + (old.plays || 0);
+    } else {
+      state.songs[newId] = { id: newId, title: old.title, author: "", artist: old.artist, rating: old.rating, plays: old.plays || 0,
+        lastPlayed: old.lastPlayed || 0, added: old.added || Date.now() };
+    }
+    if (state.lyrics[oldId] && !state.lyrics[newId]) state.lyrics[newId] = state.lyrics[oldId];
+    if (state.facts[oldId] && !state.facts[newId]) state.facts[newId] = state.facts[oldId];
+    const swapIn = (arr) => { const out = []; arr.forEach(x => { const y = x === oldId ? newId : x; if (!out.includes(y)) out.push(y); }); return out; };
+    state.albums.forEach(a => { a.songs = swapIn(a.songs); if (a.cover === oldId) a.cover = newId; });
+    state.playlists.forEach(p => { p.songs = swapIn(p.songs); });
+    if (state.queue) { state.queue.ids = swapIn(state.queue.ids); state.queue.orig = swapIn(state.queue.orig); }
+    state.upNext = (state.upNext || []).map(x => x === oldId ? newId : x);
+    if (state.artistPics) Object.keys(state.artistPics).forEach(k => { if (state.artistPics[k] === oldId) state.artistPics[k] = newId; });
+    delete state.songs[oldId];
+    const wasNow = state.now && state.now.id === oldId;
+    previewing = null;
+    save();
+    if (wasNow) playId(newId); else { render(); updateNow(); }
+    toast("Swapped in the new version (rating, lyrics and places kept)", true);
+  }
+  async function findVersions(id) {
+    const x = song(id);
+    if (!x) return;
+    const title = cleanTitle(x.title || "", [artistOf(id)]).replace(/\s*[\(\[].*?[\)\]]/g, "").trim();
+    const ar = artistOf(id) === "Unknown Artist" ? "" : artistOf(id);
+    const replaceByLink = async () => {
+      const t = await askText("Replace with a link", "", { note: "Paste a YouTube link to the version you want. It takes this song's place everywhere and keeps its rating and lyrics.", ok: "Replace" });
+      const p = t && t.split(/\s+/).map(parse).filter(Boolean)[0];
+      if (p && p.v) swapSong(id, p.v); else if (t) toast("That isn't a YouTube song link.");
+    };
+    if (!state.apiKey) {
+      sheet(x.title || "Song", [{ label: "Replace with a link…", fn: replaceByLink }, { label: "Set up search (YouTube API key)…", fn: setKey }]);
+      return;
+    }
+    toast("Searching for versions…", false, true);
+    let items = [];
+    try {
+      const j = await yt("search", { part: "snippet", type: "video", q: `${title} ${ar}`.trim(), maxResults: 15, videoEmbeddable: "true", videoSyndicated: "true" });
+      const ids = [...new Set([id, ...(j.items || []).map(it => it.id && it.id.videoId).filter(validId)])];
+      const k = await yt("videos", { part: "snippet,contentDetails,status", id: ids.join(",") });
+      items = (k.items || []).map(v => ({ id: v.id, title: decode(v.snippet.title), channel: decode(v.snippet.channelTitle),
+        dur: isoDur(v.contentDetails && v.contentDetails.duration), embeddable: !v.status || v.status.embeddable !== false }));
+      items.sort((a, b) => (b.id === id) - (a.id === id) || (/ - Topic$/.test(b.channel) - / - Topic$/.test(a.channel)));
+    } catch (e) { hideToast(); toast(apiError(e)); return; }
+    hideToast();
+    const ul = h("ul", { class: "pick vers" });
+    const draw = () => {
+      ul.innerHTML = "";
+      items.forEach(v => {
+        const isCur = v.id === id, isPrev = previewing && previewing.cur === v.id;
+        const badges = [];
+        if (isCur) badges.push(h("span", { class: "badge cur", text: x.err ? "Current · won't play here" : "Current" }));
+        if (/ - Topic$/.test(v.channel)) badges.push(h("span", { class: "badge", text: "Official audio" }));
+        if (!v.embeddable && !isCur) badges.push(h("span", { class: "badge cur", text: "Won't play here" }));
+        ul.append(h("li", null,
+          h("img", { class: "thumb", src: thumb(v.id), alt: "", loading: "lazy" }),
+          h("div", { class: "info" }, h("div", { class: "t", style: "white-space:normal", text: v.title }),
+            h("div", { class: "a" }, `${cleanArtist(v.channel)} · ${fmt(v.dur)}`, ...badges)),
+          (!isCur || !x.err) && h("button", { class: "sb box", text: isPrev ? "■" : "▶", "aria-label": isPrev ? "Stop preview" : "Preview", onclick: () => {
+            if (!ready) return;
+            if (isPrev) { stopPreview(); draw(); return; }
+            if (!previewing) previewing = { orig: state.now && state.now.id, time: player.getCurrentTime ? player.getCurrentTime() : 0, wasPlaying: wantPlay };
+            previewing.cur = v.id;
+            player.loadVideoById({ videoId: v.id, startSeconds: Math.max(0, Math.floor((v.dur || 60) * 0.3)) });
+            draw();
+          } }),
+          !isCur && h("button", { class: "sb box", text: "Use", onclick: () => { sheetCb = null; closeSheet(); swapSong(id, v.id); } })));
+      });
+    };
+    customSheet([
+      h("div", { class: "stitle", text: `Versions of “${title || x.title}”` }),
+      h("div", { class: "note", text: "Only versions that can play in this app are listed. ▶ previews from about a third of the way in. “Use” swaps it in everywhere, keeping rating, plays and lyrics." }),
+      ul,
+      h("button", { class: "sbtn", text: "Replace with a link instead…", onclick: () => { sheetCb = null; closeSheet(); stopPreview(); replaceByLink(); } }),
+      h("button", { class: "sbtn cancel", text: "Close", onclick: closeSheet })
+    ], () => stopPreview());
+    draw();
+  }
+
+  // ---------- Songs on more than one album ----------
+  const otherAlbums = (id, exceptId) => state.albums.filter(a => a.id !== exceptId && a.songs.includes(id));
+  function removeFromAlbum(albumId, ids) {
+    const a = albumById(albumId);
+    if (!a) return;
+    pushUndo(`remove from “${a.name}”`);
+    const gone = new Set(ids);
+    a.songs = a.songs.filter(x => !gone.has(x));
+    if (!a.songs.length) state.albums = state.albums.filter(x => x !== a);
+    selecting = false; sel.clear(); save(); render(); updateNow();
+    toast(`Removed ${plural(ids.length, "song")} from “${a.name}” (still in your library)`, true);
+  }
+  // After adding an album, point out songs that were already on another album
+  function noteOverlap(album) {
+    const others = new Map();
+    album.songs.forEach(id => otherAlbums(id, album.id).forEach(o => { others.set(o, (others.get(o) || 0) + 1); }));
+    if (!others.size) return;
+    const [o, n] = [...others.entries()].sort((a, b) => b[1] - a[1])[0];
+    setTimeout(() => toast(`${plural(n, "song")} ${n === 1 ? "is" : "are"} also on “${o.name}”`, false, false,
+      { label: `Remove from ${o.name.length > 14 ? "it" : "“" + o.name + "”"}`, fn: () => removeFromAlbum(o.id, album.songs.filter(id => o.songs.includes(id))) }), 1800);
+  }
+
   // Release year of an album, read from its first song's description (about 1 unit of the daily allowance)
   async function yearOf(videoId) {
     if (!state.apiKey || !validId(videoId)) return "";
@@ -1645,6 +1883,7 @@
       { label: "Play", fn: () => startQueue(a.songs, 0, "Album · " + a.name, false) },
       { label: "Shuffle", fn: () => startQueue(a.songs, rnd(a.songs.length), "Album · " + a.name, true) },
       { label: "Edit Album Info (name, artist, year)…", fn: () => editAlbumInfo(a) },
+      a.src && { label: "Share Album…", fn: () => shareAlbum(a) },
       { label: "Choose Cover…", fn: () => chooseAlbumCover(a) },
       { label: "Add Album to Playlist…", fn: () => pickPlaylist(a.songs) },
       { label: "Delete Album…", danger: true, fn: () => deleteAlbums([a]) }
@@ -2155,7 +2394,9 @@
         if (!tracks.length) continue;
         tracks.forEach(t => { addSong(t.id, artist); const s = song(t.id); if (!s.title && t.title) s.title = cleanTitle(t.title, [artist]); });
         const year = earliest((a.tracks && /^\d{4}/.test(a.date || "")) ? a.date.slice(0, 4) : await yearOf(tracks[0].id), await mbYear(artist, a.title));
-        state.albums.push({ id: uid(), name: a.title, artist, year, songs: tracks.map(t => t.id), src, added: Date.now() });
+        const newAlbum = { id: uid(), name: a.title, artist, year, songs: tracks.map(t => t.id), src, added: Date.now() };
+        state.albums.push(newAlbum);
+        noteOverlap(newAlbum);
         made++; lastName = a.title;
       }
     } catch (e) { toast(apiError(e)); }
@@ -2333,7 +2574,9 @@
     if (again) { toast(`Already have “${again.name}”`); return; }
     const snap = snapshot(), uniq = [...new Set(ids)];
     uniq.forEach(id => addSong(id, artist));
-    state.albums.push({ id: uid(), name, artist, year, songs: uniq, src: listId, added: Date.now() });
+    const newAlbum = { id: uid(), name, artist, year, songs: uniq, src: listId, added: Date.now() };
+    state.albums.push(newAlbum);
+    noteOverlap(newAlbum);
     pushUndo(`add “${name}”`, snap);
     if (state.collect) state.collect.n++;
     save(); render(); renderCollect();
@@ -3006,11 +3249,11 @@
     const f = state.ratedFilter || "love";
     const count = (r) => allIds().filter(id => song(id).rating === r).length;
     main.append(h("div", { class: "chips" }, Object.entries(RATINGS).map(([k, [icon, label]]) =>
-      h("button", { class: f === k ? "on" : "", text: `${icon} ${label} (${count(k)})`,
-        onclick: () => { state.ratedFilter = k; selecting = false; sel.clear(); save(); render(); } }))));
+      h("button", { class: f === k ? "on" : "",
+        onclick: () => { state.ratedFilter = k; selecting = false; sel.clear(); save(); render(); } }, heartEl(k), `${label} (${count(k)})`))));
     const ids = allIds().filter(id => song(id).rating === f).sort(byTitle);
-    const empties = { love: "Songs you mark ♥ Loved show up here.", maybe: "Songs you mark ? Maybe show up here.",
-      no: "Songs you mark ✕ Not Loved show up here. They're skipped when playing albums, artists and shuffles while “Skip Not Loved” is on." };
+    const empties = { love: "Songs you mark Loved (whole heart) show up here.", maybe: "Songs you mark Maybe (half heart) show up here.",
+      no: "Songs you mark Not Loved (broken heart) show up here. They're skipped when playing albums, artists and shuffles while “Skip Not Loved” is on." };
     songListView(main, ids, { type: "favorites", label: RATINGS[f][1], empty: empties[f] });
   }
   function renderAllSongs(main) {
@@ -3118,7 +3361,10 @@
       h("button", { text: "+ Playlist", disabled: !n, onclick: () => pickPlaylist(picked) }),
       ctx.type === "playlist"
         ? h("button", { class: "danger", text: "Remove", disabled: !n, onclick: () => removeFromPlaylist(ctx.id, picked) })
-        : h("button", { class: "danger", text: "Delete", disabled: !n, onclick: () => confirmDelete(picked) }));
+        : ctx.type === "album"
+          ? h("button", { text: "Remove from album", disabled: !n, onclick: () => removeFromAlbum(ctx.id, picked) })
+          : null,
+      ctx.type !== "playlist" && h("button", { class: "danger", text: "Delete", disabled: !n, onclick: () => confirmDelete(picked) }));
   }
   function moveIn(ctx, from, to) {
     const list = ctx.type === "album" ? albumById(ctx.id) : playlistById(ctx.id);
@@ -3140,8 +3386,12 @@
     if (!s.err && ctx.showAlbum) { const al = albumOf(id); sub = al ? [al.name, al.year].filter(Boolean).join(" · ") : "Single"; }
     if (!s.err && s.plays) sub = [sub, `played ${s.plays}×`].filter(Boolean).join(" · ");
     if (!s.err && lyricsOf(id)) sub = [sub, "lyrics"].filter(Boolean).join(" · ");
+    if (!s.err && isTrimmed(s)) sub = [trimLabel(s), sub].filter(Boolean).join(" · ");
+    if (s.err) sub = "Won't play outside YouTube · tap to find a playable version";
+    if (ctx.type === "album") { const o = otherAlbums(id, ctx.id); if (o.length) sub = [sub, "also on " + o.map(a => a.name).join(", ")].filter(Boolean).join(" · "); }
     const li = h("li", { class: cls, onclick: () => {
         if (selecting) { picked ? sel.delete(id) : sel.add(id); render(); }
+        else if (s.err) findVersions(id);
         else playFrom(ids, i, ctx.label);
       } },
       lead,
@@ -3200,6 +3450,7 @@
   $("fArtist").onclick = () => { if (state.now) jumpTo({ v: "artist", name: artistOf(state.now.id) }); };
   $("fAlbum").onclick = () => { const al = state.now && albumOf(state.now.id); if (al) jumpTo({ v: "album", id: al.id }); };
   $("fromLabel").onclick = () => { const src = state.queue && state.queue.src; if (src) jumpTo(Object.assign({}, src)); };
+  $("fRate").querySelectorAll("button").forEach(b => { b.innerHTML = ""; b.append(heartEl(b.dataset.r)); });
   $("fRate").querySelectorAll("button").forEach(b => { b.onclick = () => {
     if (!state.now) return;
     const s = song(state.now.id);
@@ -3229,7 +3480,7 @@
   seek.addEventListener("change", () => { if (ready) player.seekTo(Number(seek.value), true); seeking = false; });
 
   // Progress, ad guess, sleep timer, resume position
-  let lastSave = 0, playCount = { id: "", heard: 0, done: false };
+  let lastSave = 0, playCount = { id: "", heard: 0, done: false }, endHandled = false;
   setInterval(() => {
     if (sleepAt) {
       const left = sleepAt - Date.now();
@@ -3244,6 +3495,9 @@
     }
     if (!ready || !player.getDuration) return;
     const d = player.getDuration() || 0, c = player.getCurrentTime() || 0;
+    // Trimmed songs: move on at the end point (backup in case YouTube doesn't stop there itself)
+    const tx = state.now && song(state.now.id);
+    if (tx && tx.end && wantPlay && !previewing && c >= tx.end - 0.25 && !endHandled) { endHandled = true; next(true); return; }
     if (!seeking) { seek.max = Math.max(1, Math.floor(d)); seek.value = Math.floor(c); $("cur").textContent = fmt(c); }
     $("dur").textContent = fmt(d);
     $("mProg").style.width = d ? Math.min(100, c / d * 100) + "%" : "0";
@@ -3266,7 +3520,7 @@
       }
     }
     // Count a play once you've heard 30 seconds (or half of a short song)
-    if (state.now && st === YT.PlayerState.PLAYING && c > lastT && c - lastT < 2) {
+    if (state.now && !previewing && st === YT.PlayerState.PLAYING && c > lastT && c - lastT < 2) {
       if (playCount.id !== state.now.id) playCount = { id: state.now.id, heard: 0, done: false };
       playCount.heard += c - lastT;
       if (!playCount.done && playCount.heard >= Math.min(30, (d || 60) / 2)) {
@@ -3276,7 +3530,7 @@
       }
     }
     lastT = c;
-    if (state.now && Date.now() - lastSave > 5000) { state.now.time = c; save(); lastSave = Date.now(); }
+    if (state.now && !previewing && Date.now() - lastSave > 5000) { state.now.time = c; save(); lastSave = Date.now(); }
   }, 500);
 
   // Coming back to the app: resume if YouTube paused it in the background
