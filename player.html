@@ -354,6 +354,7 @@
   <div class="info"><div class="t" id="mTitle"><span id="mTitleText">Nothing playing</span></div><div class="a" id="mSub"></div></div>
   <button class="sk" id="mBack" aria-label="Back 15 seconds">−15</button>
   <button id="mPlay" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+  <button class="sk" id="mReload" aria-label="Reload song" style="display:none">↻</button>
   <button class="sk" id="mFwd" aria-label="Forward 15 seconds">+15</button>
   <button id="mNext" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
   <div class="mprog"><i id="mProg"></i></div>
@@ -402,6 +403,7 @@
         <option value="0">Sleep: off</option><option value="15">Sleep 15m</option><option value="30">Sleep 30m</option>
         <option value="45">Sleep 45m</option><option value="60">Sleep 60m</option><option value="end">End of song</option>
       </select>
+      <button id="reloadBtn">↻ Reload</button>
       <button id="skipNoBtn">Skip Not Loved: On</button>
       <button id="peekBtn">Peek at Skip</button>
       <button id="videoBtn">Show video</button>
@@ -417,7 +419,7 @@
 <script>
 (() => {
   "use strict";
-  const VERSION = "2026-12-30.1";
+  const VERSION = "2027-01-01.1";
   const KEY = "tubeAudio.v2", OLD_KEY = "tubeAudio.v1", UNDO_KEY = "tubeAudio.v2.undo";
   const HOST = "https://www.youtube-nocookie.com";
   const DAY = 86400000;
@@ -768,10 +770,11 @@
     document.head.appendChild(s);
   });
   let player = null, ready = false, seeking = false, errorRun = 0, playRequestedAt = 0;
-  let wantPlay = false, playing = false, lastT = -1, stalledSince = 0;
+  let wantPlay = false, playing = false, lastT = -1, stalledSince = 0, stuckSince = 0;
   let sleepAt = 0, sleepEnd = false;
 
-  apiReady.then(() => {
+  let rebuildPlay = false;
+  function makePlayer() {
     player = new YT.Player("player", {
       host: HOST, width: "100%", height: "100%",
       playerVars: { playsinline: 1, rel: 0, controls: 0, modestbranding: 1, disablekb: 1, fs: 0, iv_load_policy: 3 },
@@ -779,6 +782,7 @@
         onReady: () => {
           ready = true;
           player.setPlaybackRate(state.speed || 1);
+          if (rebuildPlay && state.now) { rebuildPlay = false; reloadAtSpot(); updateNow(); return; }
           if (state.now) { const sx = song(state.now.id) || {}; player.cueVideoById({ videoId: state.now.id, startSeconds: Math.floor(Math.max(state.now.time || 0, sx.start || 0)) }); }
           updateNow();
         },
@@ -816,7 +820,47 @@
         }
       }
     });
-  });
+  }
+  apiReady.then(makePlayer);
+  // A fresh YouTube player: the same as closing and reopening the app, without leaving it
+  function rebuildPlayer(play) {
+    if (!state.now) return;
+    const t = (ready && player.getCurrentTime && player.getCurrentTime()) || lastGoodTime || state.now.time || 0;
+    if (t > 0) { state.now.time = t; lastGoodTime = t; save(); }
+    ready = false; rebuildPlay = !!play; wantPlay = !!play;
+    try { player && player.destroy(); } catch (e) {}
+    const box = $("video"), old = document.getElementById("player");
+    if (old) old.remove();
+    const d = document.createElement("div"); d.id = "player";
+    box.insertBefore(d, box.firstChild);
+    makePlayer();
+  }
+  // ↻ Reload: quick reload first; if that doesn't start it, rebuild the player; then offer a full restart
+  let reloadRun = 0;
+  function isGoing() { if (!ready) return false; const st = player.getPlayerState(); return st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING; }
+  function reloadSong(auto) {
+    if (!state.now) { toast("Nothing to reload"); return; }
+    const run = ++reloadRun;
+    wantPlay = true; pauseVideoForMusic && pauseVideoForMusic();
+    if (!auto) toast("Reloading the song…");
+    if (ready) reloadAtSpot(); else rebuildPlayer(true);
+    setTimeout(() => {
+      if (run !== reloadRun || isGoing() || !wantPlay || navigator.onLine === false) return;
+      rebuildPlayer(true);
+      setTimeout(() => {
+        if (run !== reloadRun || isGoing() || !wantPlay || navigator.onLine === false) return;
+        if (vMode === "ad") return; // an ad is showing; it'll start after
+        toast(vMode === "tap" ? "Tap the video to start it. Still nothing? Restart the app. You'll pick up at the same spot."
+          : "Still not playing. Restart the app? You'll pick up at the same spot.", false, true, { label: "Restart", fn: restartApp });
+      }, 7000);
+    }, 4500);
+  }
+  function restartApp() {
+    if (state.now) { state.now.time = lastGoodTime || state.now.time || 0; }
+    save();
+    try { sessionStorage.setItem("restartedAt", String(Date.now())); } catch (e) {}
+    setTimeout(() => location.reload(), 300);
+  }
 
   function importPlaylist(listId) {
     return apiReady.then(() => new Promise(resolve => {
@@ -881,6 +925,8 @@
     sub.textContent = warn || (s ? artistOf(s.id) : "Press play to shuffle your library");
   }
   $("vmsgBtn").onclick = () => setVMode(vMode === "ad" ? "peek" : "covered");
+  $("reloadBtn").onclick = () => reloadSong();
+  $("mReload").onclick = (e) => { e.stopPropagation(); reloadSong(); };
   $("peekBtn").onclick = () => setVMode(vMode === "peek" ? "covered" : "peek");
   $("videoBtn").onclick = () => { state.hideVideo = !state.hideVideo; vMode = "covered"; save(); applyVideo(); };
 
@@ -892,7 +938,7 @@
     lastGoodTime = 0;
     state.now = { id, time: 0 };
     save(); render(); updateNow();
-    if (!ready) return;
+    if (!ready) { wantPlay = true; rebuildPlay = !!player; return; }
     const sx = song(id);
     const opts = { videoId: id, startSeconds: Math.floor(sx.start || 0) };
     if (sx.end) opts.endSeconds = Math.floor(sx.end);
@@ -981,6 +1027,7 @@
       else toast("Tap ＋ to add some music first.");
       return;
     }
+    if (!ready) { if (state.now) { wantPlay = true; rebuildPlay = true; } return; }
     const st = player.getPlayerState();
     if (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING) { wantPlay = false; player.pauseVideo(); }
     else { pauseVideoForMusic(); wantPlay = true; stalledSince = 0; player.playVideo(); playRequestedAt = Date.now(); checkStarted(); watchStart(); }
@@ -1262,6 +1309,7 @@
     if (!s) return;
     const alb = albumOf(id);
     sheet(s.title || "Song", [
+      state.now && state.now.id === id && { label: "↻ Reload Song (if it won't play)", fn: () => reloadSong() },
       { label: "Play Next", fn: () => { state.upNext.unshift(id); save(); renderUpNext(); toast("Will play next"); } },
       { label: "Add to Up Next", fn: () => { state.upNext.push(id); save(); renderUpNext(); toast("Added to Up Next"); } },
       { label: "Rate…", icon: heartEl(s.rating), fn: () => rateMenu([id]) },
@@ -2109,6 +2157,7 @@
       { label: "Play", fn: () => startQueue(ids, 0, "Artist · " + name, false) },
       { label: "Shuffle", fn: () => startQueue(ids, rnd(ids.length), "Artist · " + name, true) },
       { label: "Open Releases on YouTube (exact albums)", fn: () => startCollect(name, releasesUrl(name)) },
+      { label: (state.artistLinks || {})[norm(name)] ? "Fix YouTube Page Link…" : "Set YouTube Page Link…", fn: () => askArtistLink(name) },
       { label: "Choose Artist Picture…", fn: () => chooseArtistPicture(name) },
       { label: "Hide This Picture", fn: () => { const ar = artists().find(x => x.name === name); if (ar) hideThumb(artistCover(ar), name); } },
       { label: "Add All Songs to Playlist…", fn: () => pickPlaylist(artistSongIds(name)) },
@@ -2672,6 +2721,52 @@
     const u = state.artistLinks && state.artistLinks[norm(name)];
     return u || "https://www.youtube.com/results?search_query=" + encodeURIComponent(name);
   }
+  function channelReleases(p) {
+    return p.handle ? `https://www.youtube.com/${p.handle}/releases` : p.ch ? `https://www.youtube.com/channel/${p.ch}/releases` : "";
+  }
+  // Find the artist's own YouTube page in the background, from the channels of songs you already have
+  const linkLook = {};
+  async function guessArtistLink(name) {
+    const k = norm(name);
+    if (!name || !k || (state.artistLinks || {})[k] || linkLook[k] || viewOnly) return;
+    linkLook[k] = 1;
+    const want = norm(cleanArtist(name));
+    for (const id of artistSongIds(name).slice(0, 5)) {
+      const j = await oembed("https://www.youtube.com/watch?v=" + id);
+      if (!j || !j.author_url || / - Topic$/i.test(j.author_name || "")) continue;
+      if (norm(cleanArtist(j.author_name)) !== want) continue;
+      const p = parse(j.author_url);
+      const url = p && channelReleases(p);
+      if (url) return setArtistLink(name, url);
+    }
+    if (state.apiKey) {
+      try {
+        const j = await yt("channels", { part: "snippet", forHandle: "@" + name.replace(/\s+/g, "") });
+        const it = j.items && j.items[0];
+        if (it && norm(cleanArtist(decode(it.snippet.title))) === want) return setArtistLink(name, `https://www.youtube.com/channel/${it.id}/releases`);
+      } catch (e) {}
+    }
+  }
+  function setArtistLink(name, url) {
+    if ((state.artistLinks || {})[norm(name)]) return;
+    rememberArtist(name, url);
+    const c = state.collect;
+    if (c && norm(c.artist) === norm(name) && /results\?search_query/.test(c.url)) { c.url = url; save(); renderCollect(); }
+  }
+  // You paste the right artist page: remember it for good
+  function fixArtistLink(name, p) {
+    const url = channelReleases(p);
+    rememberArtist(name, url);
+    if (state.collect && norm(state.collect.artist) === norm(name)) { state.collect.url = url; save(); renderCollect(); }
+    toast(`Saved. ${name}'s Releases will open there from now on.`, false, false, { label: "Open Releases", fn: () => { try { window.open(url, "_blank"); } catch (e) {} } });
+  }
+  async function askArtistLink(name) {
+    const t = await askText(`Paste ${name}'s YouTube page link (on their channel: Share → Copy link)`, "");
+    if (t === null || !t.trim()) return;
+    const p = parse(t);
+    if (!p || !(p.ch || p.handle)) { toast("That isn't an artist page link. Open the artist's channel on YouTube and copy its link."); return; }
+    fixArtistLink(name, p);
+  }
   // Must be called straight from a tap, so iPhone allows the YouTube window to open
   function startCollect(artist, url, guessed) {
     state.collect = { artist: artist || "", url, n: 0, guessed: !!guessed || !artist };
@@ -2692,6 +2787,9 @@
         ? `${plural(c.n, "album")} saved. Copy the next album's link on YouTube, then paste.`
         : "On YouTube: tap ⋮ next to an album → Share → Copy → Done. Then hold the box below and tap Paste." }),
       h("div", { class: "crow" }, holdPaste("Hold here → Paste album link", collectHandle)),
+      h("div", { class: "a", text: /results\?search_query/.test(c.url)
+        ? "Opened a search. Tap the artist's channel, then Releases. Paste the channel's link here (Share → Copy link) and it'll go straight there next time."
+        : "Wrong page? Open the right artist on YouTube, copy their channel link (Share → Copy link), and paste it here to fix it." }),
       h("div", { class: "crow" },
         h("button", { class: "btn", text: "Back to YouTube", onclick: () => { try { window.open(c.url, "_blank"); } catch (e) {} } }),
         h("button", { class: "btn", text: "Done", onclick: () => { state.collect = null; save(); renderCollect(); if (c.n) go({ v: "artist", name: c.artist || "Unknown Artist" }); } })));
@@ -2708,7 +2806,12 @@
       toast(isNew ? "Added that song" : "Already in your library", isNew);
       return;
     }
-    toast("That's an artist link, not an album. Copy an album's link instead.");
+    if (p.ch || p.handle) {
+      if (artist) return fixArtistLink(artist, p);
+      toast("That's an artist page. Tap the artist name above first, then paste it again.");
+      return;
+    }
+    toast("That link wasn't recognized. Copy an album's link instead.");
   }
   const inFlight = new Set();
   async function quickAlbum(listId, artist) {
@@ -3693,6 +3796,7 @@
     const ar = artists().find(a => a.name === name);
     if (!ar) return;
     const ids = artistSongIds(name);
+    guessArtistLink(name);
     const cov = artistCover(ar);
     main.append(h("div", { class: "vhead" },
       coverEl(cov, name, "art round", { big: true, plain: !!artistPlainColor(name), color: artistPlainColor(name), onclick: () => chooseArtistPicture(name), style: "cursor:pointer" }),
@@ -3937,6 +4041,11 @@
     }
     const st = player.getPlayerState();
     const S0 = YT.PlayerState;
+    if (wantPlay && !previewing && document.visibilityState === "visible" && st !== S0.PLAYING) { if (!stuckSince) stuckSince = Date.now(); }
+    else if (st === S0.PLAYING && Math.abs(c - lastT) > 0.05) stuckSince = 0;
+    else if (!wantPlay) stuckSince = 0;
+    const showR = !!stuckSince && Date.now() - stuckSince > 5000;
+    if ($("mReload").style.display !== (showR ? "" : "none")) $("mReload").style.display = showR ? "" : "none";
     if (navigator.onLine === false && wantPlay) {
       stalledSince = 0;
       if (vMode !== "offline") setVMode("offline");
@@ -3982,7 +4091,7 @@
     setTimeout(() => {
       if (!ready || !wantPlay || document.visibilityState !== "visible" || previewing) return;
       const st = player.getPlayerState();
-      if (st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING && navigator.onLine !== false) reloadAtSpot();
+      if (st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING && navigator.onLine !== false) reloadSong(true);
     }, 2500);
   }
   function resumeIfWanted() {
